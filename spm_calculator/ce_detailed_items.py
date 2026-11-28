@@ -281,10 +281,31 @@ _REQUIRED_FRAME = tuple(
 ) + ("NEWID", "CUTENURE", "ce_year", "ce_quarter")
 #: Per-unit report columns the build adds, in quarterly dollars.
 REMOVED_COLUMNS = tuple(f"item_removed_{r}" for r in REMOVAL_REASONS)
-REPORT_COLUMNS = REMOVED_COLUMNS + (
-    "item_food_at_home_change",
-    "item_no_property_code_kept",
-    "item_unclassified_kept",
+#: Removed dollars by threshold component; shelter includes the mortgage
+#: principal the replication adds to it.
+COMPONENT_REMOVED_COLUMNS = (
+    "item_removed_from_food",
+    "item_removed_from_shelter",
+    "item_removed_from_utilities",
+)
+SHELTER_LEAVES = (
+    "MRTINT",
+    "PROPTX",
+    "MRPINS",
+    "RNTXRP",
+    "RNTAPY",
+    "OTHLOD",
+    "EMRTPNO",
+    "MRTPRNO",
+)
+REPORT_COLUMNS = (
+    REMOVED_COLUMNS
+    + COMPONENT_REMOVED_COLUMNS
+    + (
+        "item_food_at_home_change",
+        "item_no_property_code_kept",
+        "item_unclassified_kept",
+    )
 )
 
 
@@ -1126,6 +1147,13 @@ def build_detailed_items(
     for code, name in enumerate(REASONS):
         if code:
             out[f"item_removed_{name}"] = by_reason[name]
+    out["item_removed_from_food"] = rem["FDMAP"]
+    out["item_removed_from_shelter"] = sum(
+        rem[name] for name in SHELTER_LEAVES
+    )
+    out["item_removed_from_utilities"] = sum(
+        rem[name] for name in UTILITY_LEAVES
+    )
     out["item_food_at_home_change"] = change
     out["item_no_property_code_kept"] = per_row(
         (reason == 0) & np.isin(ucc, NO_PROPERTY_CODE_UCCS)
