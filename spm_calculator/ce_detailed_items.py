@@ -1,0 +1,1237 @@
+"""Food, shelter and utilities rebuilt from CE Interview MTBI records.
+
+The replication reads FMLI summaries (``SHELT``, ``UTIL``, ``FOOD`` and the
+mortgage principal pairs), which sum detailed MTBI expenditure records by
+universal classification code (UCC). This module tags every MTBI record
+those summaries hold with at most one reason to leave it out of the
+threshold's food, shelter and utilities, and writes the kept totals back
+into the FMLI pair columns, so :mod:`spm_calculator.ce_threshold` builds
+FCSUti from them unchanged.
+
+Each quarter's records must first reproduce every FMLI summary they sum, to
+:data:`REPRODUCTION_TOLERANCE` dollars per unit, with the UCC sets below.
+The sets follow the CE PUMD dictionary's formulas
+(https://www.bls.gov/cex/pumd/ce-pumd-interview-diary-dictionary.xlsx) as
+the 2014Q2-2025Q1 files implement them; three vintages differ:
+
+- from 2023Q2, food away from home adds UCCs 190905 and 790400 and drops
+  190901, 790410 and 790430, and other lodging drops 220212, 240313 and
+  240323 and adds 320626;
+- from 2024Q2, ``GROCER`` (790210 + 190904) replaces ``FOOD`` and
+  ``FDHOME``, maintenance adds 230143, rent and rental costs add 230144,
+  and water and public services add 270906 and 270907.
+
+A quarter outside 2014Q2-2025Q1 raises, since its sets are unchecked.
+
+Records keep their sign as an outlay: MTBI stores mortgage principal as a
+negative cost, and ``EMRTPNO`` and ``MRTPRNO`` hold minus the sum, so this
+module negates those records. Gifts (``GIFT`` = 1) stay, as FMLI keeps
+them; no rule reads ``GIFT``.
+
+The rules, in priority order, one reason per record (:data:`REASONS`):
+
+1. ``pay``: meals and rent as pay (800700, 800710);
+2. ``other_lodging``: lodging on trips and housing at school (210210,
+   210310);
+3. ``vacation``: vacation-home shelter (the rest of ``OTHLOD``, and
+   ``MRTPRNO``), owned and rented vacation-home utilities (UCC suffixes 3
+   and 4), and, with ``current_residence``, any record whose property code
+   marks a vacation home;
+4. ``home_equity``: :data:`spm_calculator.ce_bls_shares.HOME_EQUITY_UCCS`;
+5. ``cross_tenure``: owners' renter outlays (``RNTXRP`` UCCs and suffix-1
+   utilities) and renters' owner outlays (``OWNDWE`` and ``EMRTPNO`` UCCs
+   and suffix-2 utilities), keyed on ``CUTENURE``; never for rent-free
+   units (code 5);
+6. ``former_home`` and 7. ``other_property``: with ``current_residence``,
+   records whose property code marks a former home or another property.
+
+A record's property code comes from the CE expenditure (EXPN) file its
+MTBI ``RTYPE`` names (:func:`expn_classes`). A record coded as the unit's
+current home is shielded from rules 3, 5, 6 and 7, never from 1, 2 or 4.
+For rent-free units the shield always applies, and utilities for a rented
+vacation property or a property neither owned nor rented (``WHATPROP`` 42
+and 43, ``CRMPROPI`` 99) count as the current home; we assume a rent-free
+unit's own home carries those codes. The mapping of EXPN codes to the
+current residence is our reading of a primary-residence restriction.
+
+Turning a rule off lets its records fall to the next rule that matches, so
+a leave-one-out effect measures what that rule alone removes.
+"""
+
+from __future__ import annotations
+
+import zipfile
+from dataclasses import asdict, dataclass, fields
+from typing import Mapping, Optional
+
+import numpy as np
+import pandas as pd
+
+from spm_calculator.ce_bls_shares import (
+    HOME_EQUITY_COLUMNS,
+    HOME_EQUITY_UCCS,
+    OWNER_CODES,
+    TENURES,
+    band_mask,
+)
+from spm_calculator.ce_internet import mtbi_member
+from spm_calculator.ce_threshold import FOOD_AT_HOME_GROCERY_SHARE
+from spm_calculator.equivalence_scale import REFERENCE_RAW_SCALE
+
+#: Renters' utilities: ``"current_only"`` applies the current-residence,
+#: cross-tenure and vacation rules to them as to owners (our reading of the
+#: sample-unit rule); ``"garner2021"`` keeps every utility a renter pays
+#: but those for rented vacation homes, as Garner and Munoz (2021, fn. 1)
+#: write.
+RENTER_UTILITIES = "current_only"
+#: Whether outlays on a home the unit left during the reference period
+#: (``OWNY*`` 200) leave the current residence: our reading.
+FORMER_HOME_DROPPED = True
+
+RENTER_UTILITY_RULES = ("garner2021", "current_only")
+FOOD_AT_HOME_RULES = ("fmli", "from_2024q2", "all_quarters")
+
+#: First and last collection quarters whose UCC sets reproduce FMLI.
+COVERAGE = ((2014, 2), (2025, 1))
+#: Dollars a unit's MTBI records may miss an FMLI summary by.
+REPRODUCTION_TOLERANCE = 0.005
+#: Units allowed beyond the tolerance, by (year, quarter) and summary.
+#: Every 2014Q2-2025Q1 unit reproduces, so none are allowed.
+KNOWN_EXCEPTIONS: Mapping[tuple[int, int], Mapping[str, int]] = {}
+
+REASONS = (
+    "kept",
+    "pay",
+    "other_lodging",
+    "vacation",
+    "home_equity",
+    "cross_tenure",
+    "former_home",
+    "other_property",
+)
+REMOVAL_REASONS = REASONS[1:]
+
+# --- UCC sets -------------------------------------------------------------
+# fmt: off
+PAY_UCCS = (800700, 800710)
+OTHER_LODGING_UCCS = (210210, 210310)
+HOME_EQUITY_ALL = tuple(u for pair in HOME_EQUITY_UCCS.values() for u in pair)
+#: Items from the 2024Q2 HSV section, which carries no property code; every
+#: tenure keeps them (our assumption) and the receipts report them.
+NO_PROPERTY_CODE_UCCS = (230143, 230144, 270906, 270907)
+TELEPHONE_UCCS = (270102, 270104, 270106)
+#: Utility UCCs by the property type their last digit codes.
+RENTER_UTILITY_UCCS = (
+    250111, 250211, 250911, 260111, 260211, 270211, 270411, 270901,
+)
+OWNED_HOME_UTILITY_UCCS = (
+    250112, 250212, 250912, 260112, 260212, 270212, 270412, 270902,
+)
+OWNED_VACATION_UTILITY_UCCS = (
+    250113, 250213, 250223, 250903, 250913, 260113, 260213, 270213, 270413,
+    270903,
+)
+RENTED_VACATION_UTILITY_UCCS = (
+    250114, 250214, 250224, 250904, 250914, 260114, 260214, 270214, 270414,
+    270904,
+)
+#: FMLI's vacation utility summaries, which leave out 250913 and 250914.
+UTILOWN_UCCS = tuple(u for u in OWNED_VACATION_UTILITY_UCCS if u != 250913)
+UTILRNT_UCCS = tuple(u for u in RENTED_VACATION_UTILITY_UCCS if u != 250914)
+
+_OTHLOD_A = (
+    210210, 210310, 210902, 220112, 220122, 220212, 220312, 220314, 220902,
+    230119, 230123, 230152, 230902, 240113, 240123, 240214, 240223, 240313,
+    240323, 320613, 320623, 320633, 340912, 880310, 990940, 680905,
+)
+_OTHLOD_B = tuple(
+    sorted(set(_OTHLOD_A) - {220212, 240313, 240323} | {320626})
+)
+_MRPINS_A = (
+    210901, 220111, 220121, 220901, 230112, 230113, 230114, 230115, 230116,
+    230122, 230142, 230151, 230901, 240112, 240122, 240212, 240213, 240222,
+    240312, 240322, 320612, 320622, 320632, 340911, 990930,
+)
+_MRPINS_C = tuple(sorted(set(_MRPINS_A) - {230142} | {230143}))
+_RNTXRP_A = (
+    210110, 230111, 230121, 230141, 230150, 240111, 240121, 240211, 240221,
+    240311, 240321, 320611, 320621, 320631, 350110, 790690, 990910, 990920,
+)
+_RNTXRP_C = tuple(sorted(set(_RNTXRP_A) - {230141} | {230144}))
+_WATRPS_A = (
+    270211, 270212, 270213, 270214, 270411, 270412, 270413, 270414, 270901,
+    270902, 270903, 270904,
+)
+_WATRPS_C = _WATRPS_A + (270906, 270907)
+_FDXMAP_A = (190901, 190902, 190903, 790410, 790430)
+_FDXMAP_B = (190902, 190903, 190905, 790400)
+_COMMON = {
+    "FDMAP": (800700,),
+    "MRTINT": (220311, 220313, 880110),
+    "PROPTX": (220211,),
+    "RNTAPY": (800710,),
+    "EMRTPNO": (830201, 830203, 880120),
+    "MRTPRNO": (830102, 830202, 830204, 880320),
+    "ELCTRC": (260111, 260112, 260113, 260114),
+    "NTLGAS": (260211, 260212, 260213, 260214),
+    "FULOIL": (250111, 250112, 250113, 250114),
+    "OTHFLS": (
+        250211, 250212, 250213, 250214, 250223, 250224, 250903, 250904,
+        250911, 250912, 250913, 250914,
+    ),
+    "TELEPH": TELEPHONE_UCCS,
+}
+# fmt: on
+#: Each vintage's finest summaries ("leaves") and their UCCs. A UCC belongs
+#: to at most one leaf in a vintage. ``grocery_memo`` holds UCC 790210
+#: where no FMLI summary sums it, for the food-at-home rule.
+LEAF_UCCS = {
+    "A": {
+        **_COMMON,
+        "FDHOME": (190904, 790240),
+        "FDXMAP": _FDXMAP_A,
+        "MRPINS": _MRPINS_A,
+        "RNTXRP": _RNTXRP_A,
+        "OTHLOD": _OTHLOD_A,
+        "WATRPS": _WATRPS_A,
+        "grocery_memo": (790210,),
+    },
+    "B": {
+        **_COMMON,
+        "FDHOME": (190904, 790240),
+        "FDXMAP": _FDXMAP_B,
+        "MRPINS": _MRPINS_A,
+        "RNTXRP": _RNTXRP_A,
+        "OTHLOD": _OTHLOD_B,
+        "WATRPS": _WATRPS_A,
+        "grocery_memo": (790210,),
+    },
+    "C": {
+        **_COMMON,
+        "GROCER": (790210, 190904),
+        "FDXMAP": _FDXMAP_B,
+        "MRPINS": _MRPINS_C,
+        "RNTXRP": _RNTXRP_C,
+        "OTHLOD": _OTHLOD_B,
+        "WATRPS": _WATRPS_C,
+    },
+}
+#: Leaves whose records the sign turns into outlays.
+NEGATED_LEAVES = ("EMRTPNO", "MRTPRNO")
+UTILITY_LEAVES = ("ELCTRC", "NTLGAS", "FULOIL", "OTHFLS", "WATRPS")
+OWNED_HOME_LEAVES = ("MRTINT", "PROPTX", "MRPINS", "EMRTPNO")
+LEAVES = tuple(
+    sorted({leaf for table in LEAF_UCCS.values() for leaf in table})
+)
+#: Summaries that sum leaves, by vintage where they differ.
+COMPOSITES = {
+    "FDAWAY": ("FDXMAP", "FDMAP"),
+    "FOOD": ("FDHOME", "FDXMAP", "FDMAP"),
+    "OWNDWE": ("MRTINT", "PROPTX", "MRPINS"),
+    "RENDWE": ("RNTXRP", "RNTAPY"),
+    "SHELT": ("MRTINT", "PROPTX", "MRPINS", "RNTXRP", "RNTAPY", "OTHLOD"),
+    "ALLFUL": ("FULOIL", "OTHFLS"),
+    "UTIL": ("ELCTRC", "NTLGAS", "FULOIL", "OTHFLS", "TELEPH", "WATRPS"),
+}
+#: Memo summaries that sum UCCs across leaves.
+MEMOS = {"UTILOWN": UTILOWN_UCCS, "UTILRNT": UTILRNT_UCCS}
+#: Leaves whose records the window build never needs, dropped after the
+#: reproduction check.
+_UNUSED_LEAVES = ("FDXMAP", "TELEPH")
+_FOOD_UCCS = (190904, 790210, 800700)
+
+
+def pair(summary: str) -> tuple[str, str]:
+    """The FMLI (last quarter, this quarter) columns of a summary."""
+    if summary in ("EMRTPNO", "MRTPRNO", "UTILOWN", "UTILRNT"):
+        return f"{summary}P", f"{summary}C"
+    return f"{summary}PQ", f"{summary}CQ"
+
+
+#: FMLI summaries the window build writes back.
+WRITTEN = (
+    "FOOD",
+    "FDHOME",
+    "FDAWAY",
+    "FDMAP",
+    "GROCER",
+    "SHELT",
+    "OWNDWE",
+    "MRTINT",
+    "RENDWE",
+    "RNTXRP",
+    "RNTAPY",
+    "OTHLOD",
+    "EMRTPNO",
+    "MRTPRNO",
+    "UTIL",
+    "UTILOWN",
+    "UTILRNT",
+)
+#: FMLI columns :func:`build_detailed_items` reads; ``FOOD`` is absent from
+#: 2024Q2 files and ``GROCER`` before them.
+ITEM_FRAME_COLUMNS = tuple(
+    column for summary in WRITTEN for column in pair(summary)
+) + ("TELEPHPQ", "TELEPHCQ")
+_REQUIRED_FRAME = tuple(
+    column
+    for summary in WRITTEN
+    if summary not in ("FOOD", "GROCER", "FDHOME")
+    for column in pair(summary)
+) + ("NEWID", "CUTENURE", "ce_year", "ce_quarter")
+#: Per-unit report columns the build adds, in quarterly dollars.
+REMOVED_COLUMNS = tuple(f"item_removed_{r}" for r in REMOVAL_REASONS)
+REPORT_COLUMNS = REMOVED_COLUMNS + (
+    "item_food_at_home_change",
+    "item_no_property_code_kept",
+    "item_unclassified_kept",
+)
+
+
+def _check_tables() -> None:
+    for vintage, table in LEAF_UCCS.items():
+        seen: dict[int, str] = {}
+        for leaf, uccs in table.items():
+            for ucc in uccs:
+                if ucc in seen:
+                    raise AssertionError(
+                        f"{vintage}: UCC {ucc} in {seen[ucc]} and {leaf}"
+                    )
+                seen[ucc] = leaf
+
+
+_check_tables()
+
+
+def vintage(year: int, quarter: int) -> str:
+    """The UCC-set vintage of a collection quarter.
+
+    Raises:
+        ValueError: Outside :data:`COVERAGE`.
+    """
+    key = (int(year), int(quarter))
+    if not COVERAGE[0] <= key <= COVERAGE[1]:
+        raise ValueError(
+            f"{key[0]}Q{key[1]} is outside the checked UCC sets "
+            f"({COVERAGE[0][0]}Q{COVERAGE[0][1]}-"
+            f"{COVERAGE[1][0]}Q{COVERAGE[1][1]})"
+        )
+    if key < (2023, 2):
+        return "A"
+    return "B" if key < (2024, 2) else "C"
+
+
+# --- Switches -------------------------------------------------------------
+@dataclass(frozen=True)
+class ItemSteps:
+    """Which rules the item-level build applies.
+
+    The defaults are the main run's. ``food_at_home`` sets food at home to
+    80 percent of UCC 790210 plus UCC 190904 on 2024Q2+ files
+    (``"from_2024q2"``), on every file (``"all_quarters"``), or leaves
+    FMLI's summaries (``"fmli"``).
+    """
+
+    pay: bool = True
+    other_lodging: bool = True
+    vacation: bool = True
+    home_equity: bool = True
+    cross_tenure: bool = True
+    current_residence: bool = True
+    former_home: bool = FORMER_HOME_DROPPED
+    other_property: bool = True
+    renter_utilities: str = RENTER_UTILITIES
+    food_at_home: str = "from_2024q2"
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if field.type in (bool, "bool") and not isinstance(value, bool):
+                raise TypeError(f"{field.name} must be a bool")
+        if self.renter_utilities not in RENTER_UTILITY_RULES:
+            raise ValueError(
+                f"renter_utilities must be one of {RENTER_UTILITY_RULES}"
+            )
+        if self.food_at_home not in FOOD_AT_HOME_RULES:
+            raise ValueError(
+                f"food_at_home must be one of {FOOD_AT_HOME_RULES}"
+            )
+
+    @classmethod
+    def all_off(cls) -> "ItemSteps":
+        """No rule: the build reproduces FMLI's summaries."""
+        return cls(
+            pay=False,
+            other_lodging=False,
+            vacation=False,
+            home_equity=False,
+            cross_tenure=False,
+            current_residence=False,
+            former_home=False,
+            other_property=False,
+            food_at_home="fmli",
+        )
+
+    @classmethod
+    def written_definition(cls) -> "ItemSteps":
+        """Garner and Munoz's (2021) written definitions alone: pay, other
+        lodging and vacation homes out, renters keeping every utility but
+        rented vacation homes'."""
+        return cls(
+            home_equity=False,
+            cross_tenure=False,
+            current_residence=False,
+            former_home=False,
+            other_property=False,
+            renter_utilities="garner2021",
+            food_at_home="fmli",
+        )
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+# --- Loading --------------------------------------------------------------
+def numeric_keys(frame: pd.DataFrame, columns) -> pd.DataFrame:
+    """``columns`` as numbers, unparseable entries (such as '.') missing.
+
+    MTBI and EXPN files share this coercion, since the 2014-2016 bundles
+    store some keys as text.
+    """
+    out = frame.copy()
+    for column in columns:
+        out[column] = pd.to_numeric(out[column], errors="coerce")
+    return out
+
+
+#: EXPN property classes, as small integer codes.
+EXPN_CLASSES = (
+    "none",
+    "unknown",
+    "current",
+    "former_home",
+    "vacation",
+    "rented_vacation",
+    "other_rental",
+    "not_owned_or_rented",
+    "land_or_business",
+)
+_CLASS = {name: code for code, name in enumerate(EXPN_CLASSES)}
+#: ``OWNY*`` property codes (CE dictionary).
+_OWNY = {
+    100: "current",
+    200: "former_home",
+    300: "vacation",
+    400: "land_or_business",
+    600: "land_or_business",
+}
+_WHATPROP = {
+    40: "current",
+    41: "other_rental",
+    42: "rented_vacation",
+    43: "not_owned_or_rented",
+}
+_CRMPROPI = {97: "current", 98: "other_rental", 99: "not_owned_or_rented"}
+_SAMP_UN = {1: "current", 2: "other_rental"}
+#: Most current first, for an insurance policy covering several properties
+#: (our assumption: a policy that covers the current home stays).
+_PRECEDENCE = ("current", "former_home", "vacation", "land_or_business")
+#: MTBI ``RTYPE`` -> EXPN sections, each (file stem, class column).
+EXPN_SECTIONS = {
+    "RNT": (("rnt", "SAMP_UN"),),
+    "UTC": (("utc", "WHATPROP"),),
+    "OPB": (("opb", "OWNYB"),),
+    "OPF": (("mor", "OWNYF"), ("hel", "OWNYG")),
+    "OPH": (("oph", "OWNYH"),),
+    "OPI": (("opi", "OWNYI"),),
+    "OPD": (("opd", "OWNYD"),),
+    "CRB": (("crb", "CRMPROPI"),),
+    "INB": (("inb", "INSPRPY"),),
+}
+#: Sections every record of which must link to its EXPN row.
+FULLY_LINKED = ("RNT", "UTC", "OPB", "OPF", "OPH", "OPI")
+_KEYS = ["NEWID", "SEQNO", "ALCNO"]
+
+
+def _member(archive: zipfile.ZipFile, suffix: str) -> str:
+    matches = [
+        name
+        for name in archive.namelist()
+        if name.lower().endswith(suffix.lower())
+        and (len(name) == len(suffix) or name[-len(suffix) - 1] == "/")
+    ]
+    if len(matches) != 1:
+        raise FileNotFoundError(f"{suffix}: {len(matches)} bundle members")
+    return matches[0]
+
+
+def _owny_class(codes: pd.Series, what: str) -> pd.Series:
+    values = pd.to_numeric(codes, errors="coerce")
+    bad = values.notna() & ~values.isin(list(_OWNY))
+    if bad.any():
+        raise ValueError(
+            f"{what}: property codes {sorted(values[bad].unique())} are "
+            "not in the dictionary"
+        )
+    return values.map(_OWNY).fillna("unknown")
+
+
+def _coded_class(codes: pd.Series, mapping: dict, what: str) -> pd.Series:
+    values = pd.to_numeric(codes, errors="coerce")
+    bad = values.notna() & ~values.isin(list(mapping))
+    if bad.any():
+        raise ValueError(
+            f"{what}: codes {sorted(values[bad].unique())} are not in the "
+            "dictionary"
+        )
+    return values.map(mapping).fillna("unknown")
+
+
+def _unique_keys(table: pd.DataFrame, what: str) -> pd.DataFrame:
+    """One row per key; duplicate keys must agree on their class. Rows
+    with a missing key identify no record and drop."""
+    table = table.dropna(subset=_KEYS).drop_duplicates()
+    if table.duplicated(_KEYS).any():
+        raise ValueError(f"{what}: EXPN keys repeat with different classes")
+    return table
+
+
+def expn_classes(
+    archive: zipfile.ZipFile, bundle_year: int, year: int, quarter: int
+) -> tuple[dict[str, pd.DataFrame], dict]:
+    """Each EXPN section's (NEWID, SEQNO, ALCNO) -> property class table.
+
+    Property numbers in UTC (``WHATPROP`` below 40), CRB (``CRMPROPI``
+    below 97) and INB (``INSPRPY1``-``INSPRPY6``) take the class of the OPB
+    property (``NEWID``, ``PROP_NOB``) they name; the dictionary labels
+    01-06, and some files carry higher property numbers. A number with no
+    OPB property is ``unknown``. Only rows with ``QYEAR``
+    equal to the collection quarter count.
+    """
+    yy = f"{int(bundle_year) % 100:02d}"
+    qyear = int(year) * 10 + int(quarter)
+
+    def read(stem: str) -> pd.DataFrame:
+        name = _member(archive, f"expn{yy}/{stem}{yy}.csv")
+        with archive.open(name) as handle:
+            table = pd.read_csv(handle, dtype=str, low_memory=False)
+        table = numeric_keys(table, ["QYEAR", *_KEYS])
+        return table.loc[table["QYEAR"] == qyear]
+
+    opb = read("opb")
+    properties = numeric_keys(opb, ["PROP_NOB"])
+    properties = properties.assign(
+        cls=_owny_class(properties["OWNYB"], "OPB")
+    )[["NEWID", "PROP_NOB", "cls"]].dropna(subset=["PROP_NOB"])
+    properties = properties.drop_duplicates()
+    if properties.duplicated(["NEWID", "PROP_NOB"]).any():
+        raise ValueError(f"opb{yy}: a property carries two codes")
+    lookup = properties.set_index(["NEWID", "PROP_NOB"])["cls"]
+
+    def by_property(newid: pd.Series, number: pd.Series) -> pd.Series:
+        index = pd.MultiIndex.from_arrays([newid, number])
+        return pd.Series(
+            lookup.reindex(index).to_numpy(), index=newid.index
+        ).fillna("unknown")
+
+    tables, owny = (
+        {},
+        sorted(
+            int(v)
+            for v in pd.to_numeric(opb["OWNYB"], errors="coerce")
+            .dropna()
+            .unique()
+        ),
+    )
+    for rtype, sections in EXPN_SECTIONS.items():
+        parts = []
+        for stem, column in sections:
+            table = read(stem)
+            if rtype == "UTC":
+                number = pd.to_numeric(table[column], errors="coerce")
+                linked = number.between(1, min(_WHATPROP) - 1)
+                cls = _coded_class(
+                    number.where(~linked), _WHATPROP, f"utc{yy}"
+                )
+                cls[linked] = by_property(table["NEWID"], number)[linked]
+            elif rtype == "CRB":
+                number = pd.to_numeric(table[column], errors="coerce")
+                linked = number.between(1, min(_CRMPROPI) - 1)
+                cls = _coded_class(
+                    number.where(~linked), _CRMPROPI, f"crb{yy}"
+                )
+                cls[linked] = by_property(table["NEWID"], number)[linked]
+            elif rtype == "RNT":
+                cls = _coded_class(table[column], _SAMP_UN, f"rnt{yy}")
+            elif rtype == "INB":
+                found = pd.DataFrame(
+                    {
+                        k: by_property(
+                            table["NEWID"],
+                            pd.to_numeric(
+                                table[f"{column}{k}"], errors="coerce"
+                            ),
+                        )
+                        for k in range(1, 7)
+                    }
+                )
+                cls = pd.Series("unknown", index=table.index)
+                for name in reversed(_PRECEDENCE):
+                    cls[(found == name).any(axis=1)] = name
+            else:
+                cls = _owny_class(table[column], f"{stem}{yy}")
+            parts.append(table[_KEYS].assign(cls=cls.to_numpy()))
+        tables[rtype] = _unique_keys(
+            pd.concat(parts, ignore_index=True), f"{rtype} {year}Q{quarter}"
+        )
+    return tables, {"opb_property_codes": owny}
+
+
+def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """A quarter's MTBI records for the threshold summaries, with classes.
+
+    ``fmli`` must come from :func:`spm_calculator.ce_threshold.load_ce_quarter`
+    with all its columns. The records must reproduce every leaf, composite
+    and memo summary of :data:`LEAF_UCCS`, :data:`COMPOSITES` and
+    :data:`MEMOS` for every unit within :data:`REPRODUCTION_TOLERANCE`,
+    beyond the units :data:`KNOWN_EXCEPTIONS` allows. That check is the
+    guard against a UCC the sets miss.
+
+    Returns:
+        The records (``ce_year``, ``ce_quarter``, ``NEWID``, ``UCC``,
+        ``leaf``, ``amount`` as an outlay, ``expn_class`` code), less the
+        food-away and telephone records no rule reads, and a record of the
+        checks: units, records, the largest gap per summary, links and
+        unlinked dollars by EXPN section and ``CUTENURE``, and records by
+        class.
+
+    Raises:
+        ValueError: On a missing source, a quarter outside
+            :data:`COVERAGE`, a repeated ``NEWID``, a record for a unit not
+            in ``fmli``, a nonfinite cost, a summary the records miss, an
+            unlinked record in a :data:`FULLY_LINKED` section, or an EXPN
+            code outside the dictionary.
+    """
+    source = fmli.attrs.get("source") or {}
+    bundle, member = source.get("bundle_path"), source.get("member")
+    bundle_year = source.get("bundle_year")
+    if not bundle or not member or bundle_year is None:
+        raise ValueError(
+            "FMLI frame lacks attrs['source'] from load_ce_quarter"
+        )
+    collection = fmli[["ce_year", "ce_quarter"]].drop_duplicates()
+    if len(collection) != 1:
+        raise ValueError(f"{member}: expected one collection quarter")
+    year, quarter = (int(v) for v in collection.iloc[0])
+    table = LEAF_UCCS[vintage(year, quarter)]
+    newids = pd.to_numeric(fmli["NEWID"], errors="raise")
+    if not newids.is_unique:
+        raise ValueError(f"{member}: NEWID repeats")
+    leaf_of = {ucc: leaf for leaf, uccs in table.items() for ucc in uccs}
+    with zipfile.ZipFile(bundle) as archive:
+        target = mtbi_member(member)
+        with archive.open(target) as handle:
+            mtbi = pd.read_csv(
+                handle,
+                usecols=["NEWID", "SEQNO", "ALCNO", "RTYPE", "UCC", "COST"],
+                dtype=str,
+                low_memory=False,
+            )
+        mtbi = numeric_keys(mtbi, [*_KEYS, "UCC"])
+        mtbi = mtbi.loc[mtbi["UCC"].isin(list(leaf_of))].reset_index(drop=True)
+        classes, expn_check = expn_classes(archive, bundle_year, year, quarter)
+    cost = pd.to_numeric(mtbi["COST"], errors="raise").to_numpy(dtype=float)
+    if not np.isfinite(cost).all():
+        raise ValueError(f"{target}: costs must be finite")
+    if mtbi["NEWID"].isna().any():
+        raise ValueError(f"{target}: a record lacks its NEWID")
+    newids = newids.astype(np.int64)
+    record_unit = mtbi["NEWID"].to_numpy(dtype=np.int64)
+    unknown = pd.Index(record_unit).difference(pd.Index(newids.to_numpy()))
+    if len(unknown):
+        raise ValueError(
+            f"{target}: {len(unknown)} units with records are not in {member}"
+        )
+    ucc = mtbi["UCC"].to_numpy(dtype=np.int64)
+    leaf = np.array([leaf_of[u] for u in ucc], dtype=object)
+    amount = np.where(np.isin(leaf, NEGATED_LEAVES), -cost, cost)
+
+    # Classes from EXPN.
+    rtype = mtbi["RTYPE"].fillna("").str.strip().to_numpy()
+    expn = np.full(len(mtbi), _CLASS["none"], dtype=np.int8)
+    tenure = pd.Series(
+        pd.to_numeric(fmli["CUTENURE"], errors="coerce").to_numpy(),
+        index=newids.to_numpy(),
+    )
+    record_tenure = tenure.reindex(record_unit).to_numpy()
+    links = {}
+    for section, keyed in classes.items():
+        use = rtype == section
+        if not use.any():
+            continue
+        joined = mtbi.loc[use, _KEYS].merge(
+            keyed, on=_KEYS, how="left", validate="many_to_one"
+        )
+        cls = joined["cls"].fillna("unlinked").to_numpy()
+        unlinked = cls == "unlinked"
+        if section in FULLY_LINKED and unlinked.any():
+            raise ValueError(
+                f"{target}: {int(unlinked.sum())} {section} records do not "
+                "link to their EXPN rows"
+            )
+        cls = np.where(unlinked, "unknown", cls)
+        expn[use] = [_CLASS[c] for c in cls]
+        links[section] = {
+            "records": int(use.sum()),
+            "unlinked": int(unlinked.sum()),
+            "unlinked_dollars_by_cutenure": {
+                str(int(code)): float(
+                    amount[use][unlinked & (record_tenure[use] == code)].sum()
+                )
+                for code in range(1, 7)
+                if (unlinked & (record_tenure[use] == code)).any()
+            },
+        }
+
+    # Reproduction check.
+    units = pd.Index(newids.to_numpy())
+    position = units.get_indexer(record_unit)
+    sums = {
+        name: np.bincount(
+            position[leaf == name],
+            weights=amount[leaf == name],
+            minlength=len(units),
+        )
+        for name in table
+    }
+    targets = {name: (name,) for name in table if name != "grocery_memo"}
+    targets.update(
+        {
+            name: parts
+            for name, parts in COMPOSITES.items()
+            if all(part in table for part in parts)
+        }
+    )
+    allowed = KNOWN_EXCEPTIONS.get((year, quarter), {})
+    gaps, failures = {}, {}
+    for name, parts in {**targets, **{m: None for m in MEMOS}}.items():
+        pq, cq = pair(name)
+        if pq not in fmli or cq not in fmli:
+            if name == "FDHOME" and "GROCER" in table:
+                continue
+            raise ValueError(f"{member} lacks {pq}/{cq}")
+        summary = (
+            pd.to_numeric(fmli[pq], errors="coerce").fillna(0.0)
+            + pd.to_numeric(fmli[cq], errors="coerce").fillna(0.0)
+        ).to_numpy(dtype=float)
+        if parts is None:
+            use = np.isin(ucc, MEMOS[name])
+            ours = np.bincount(
+                position[use], weights=amount[use], minlength=len(units)
+            )
+        else:
+            ours = sum(sums[part] for part in parts)
+        gap = np.abs(ours - summary)
+        gaps[name] = float(gap.max(initial=0.0))
+        over = int((gap > REPRODUCTION_TOLERANCE).sum())
+        if over > allowed.get(name, 0):
+            failures[name] = over
+    if failures:
+        raise ValueError(
+            f"{target}: MTBI records miss FMLI summaries for {failures} "
+            f"units beyond {REPRODUCTION_TOLERANCE} dollars"
+        )
+
+    keep = ~np.isin(leaf, _UNUSED_LEAVES) & ~(
+        np.isin(leaf, ("FDHOME", "GROCER", "grocery_memo"))
+        & ~np.isin(ucc, _FOOD_UCCS)
+    )
+    records = pd.DataFrame(
+        {
+            "ce_year": np.int16(year),
+            "ce_quarter": np.int8(quarter),
+            "NEWID": record_unit[keep],
+            "UCC": ucc[keep].astype(np.int32),
+            "leaf": pd.Categorical(leaf[keep], categories=LEAVES),
+            "amount": amount[keep],
+            "expn_class": expn[keep],
+        }
+    )
+    check = {
+        "quarter": f"{year}Q{quarter}",
+        "vintage": vintage(year, quarter),
+        "units": len(fmli),
+        "records": int(len(mtbi)),
+        "tolerance_dollars": REPRODUCTION_TOLERANCE,
+        "largest_unit_gap_dollars": gaps,
+        "allowed_exceptions": dict(allowed),
+        "links": links,
+        "records_by_class": {
+            name: int((expn == code).sum())
+            for code, name in enumerate(EXPN_CLASSES)
+        },
+        **expn_check,
+    }
+    return records, check
+
+
+# --- Tagging and write-back ----------------------------------------------
+HOME_CLASSES = (
+    "unknown",
+    "current",
+    "former_home",
+    "other_property",
+    "vacation",
+)
+_HOME = {name: code for code, name in enumerate(HOME_CLASSES)}
+_HOME_OF = np.array(
+    [
+        _HOME[
+            {
+                "none": "unknown",
+                "unknown": "unknown",
+                "current": "current",
+                "former_home": "former_home",
+                "vacation": "vacation",
+                "rented_vacation": "vacation",
+                "other_rental": "other_property",
+                "not_owned_or_rented": "other_property",
+                "land_or_business": "other_property",
+            }[name]
+        ]
+        for name in EXPN_CLASSES
+    ],
+    dtype=np.int8,
+)
+
+
+def home_class(expn_class: np.ndarray, cutenure: np.ndarray) -> np.ndarray:
+    """Each record's ``home_class`` code (:data:`HOME_CLASSES`).
+
+    For rent-free units (``CUTENURE`` 5), a rented vacation property and a
+    property neither owned nor rented count as the current home.
+    """
+    out = _HOME_OF[np.asarray(expn_class, dtype=np.int64)].copy()
+    rent_free = np.asarray(cutenure) == 5
+    override = rent_free & np.isin(
+        expn_class, [_CLASS["rented_vacation"], _CLASS["not_owned_or_rented"]]
+    )
+    out[override] = _HOME["current"]
+    return out
+
+
+def tag_records(
+    records: pd.DataFrame, cutenure: np.ndarray, steps: ItemSteps
+) -> np.ndarray:
+    """Each record's reason code (:data:`REASONS`); 0 keeps it.
+
+    ``cutenure`` gives each record's unit's ``CUTENURE``.
+    """
+    ucc = records["UCC"].to_numpy()
+    leaf = records["leaf"].astype(str).to_numpy()
+    expn = records["expn_class"].to_numpy()
+    tenure = np.asarray(cutenure, dtype=float)
+    owner = np.isin(tenure, OWNER_CODES)
+    renter = tenure == 4
+    rent_free = tenure == 5
+    home = home_class(expn, tenure)
+    shield = (home == _HOME["current"]) & (steps.current_residence | rent_free)
+    no_code = np.isin(ucc, NO_PROPERTY_CODE_UCCS)
+    utility = np.isin(leaf, UTILITY_LEAVES)
+    rented_vacation = np.isin(ucc, RENTED_VACATION_UTILITY_UCCS) | (
+        steps.current_residence
+        & (expn == _CLASS["rented_vacation"])
+        & ~rent_free
+    )
+    exempt = (
+        renter
+        & utility
+        & (steps.renter_utilities == "garner2021")
+        & ~rented_vacation
+    )
+    open_ = ~shield & ~exempt
+    vacation_ucc = (
+        np.isin(leaf, ("OTHLOD", "MRTPRNO"))
+        & ~np.isin(ucc, OTHER_LODGING_UCCS)
+    ) | np.isin(
+        ucc, OWNED_VACATION_UTILITY_UCCS + RENTED_VACATION_UTILITY_UCCS
+    )
+    cross = (
+        owner & ((leaf == "RNTXRP") | np.isin(ucc, RENTER_UTILITY_UCCS))
+    ) | (
+        renter
+        & (
+            np.isin(leaf, OWNED_HOME_LEAVES)
+            | np.isin(ucc, OWNED_HOME_UTILITY_UCCS)
+        )
+    )
+    conditions = [
+        steps.pay & np.isin(ucc, PAY_UCCS),
+        steps.other_lodging & np.isin(ucc, OTHER_LODGING_UCCS),
+        steps.vacation
+        & open_
+        & (
+            vacation_ucc
+            | (steps.current_residence & (home == _HOME["vacation"]))
+        ),
+        steps.home_equity & np.isin(ucc, HOME_EQUITY_ALL),
+        steps.cross_tenure & open_ & cross & ~no_code,
+        steps.current_residence
+        & steps.former_home
+        & open_
+        & (home == _HOME["former_home"]),
+        steps.current_residence
+        & steps.other_property
+        & open_
+        & (home == _HOME["other_property"]),
+    ]
+    reason = np.select(
+        [np.broadcast_to(c, ucc.shape) for c in conditions],
+        list(range(1, len(REASONS))),
+        0,
+    ).astype(np.int8)
+    if np.isin(ucc[reason > 0], TELEPHONE_UCCS).any():
+        raise AssertionError("A property rule tagged telephone service")
+    return reason
+
+
+def _total(frame: pd.DataFrame, summary: str) -> np.ndarray:
+    pq, cq = pair(summary)
+    return (frame[pq].fillna(0) + frame[cq].fillna(0)).to_numpy(dtype=float)
+
+
+def _has_data(frame: pd.DataFrame, summary: str) -> np.ndarray:
+    pq, cq = pair(summary)
+    if pq not in frame and cq not in frame:
+        return np.zeros(len(frame), dtype=bool)
+    return frame[[pq, cq]].notna().any(axis=1).to_numpy()
+
+
+def _write(
+    out: pd.DataFrame,
+    summary: str,
+    values: np.ndarray,
+    where: Optional[np.ndarray] = None,
+) -> None:
+    """Write a total into the summary's this-quarter column, zero into last
+    quarter's; rows outside ``where`` stay missing."""
+    pq, cq = pair(summary)
+    values = np.asarray(values, dtype=float)
+    if where is None:
+        out[pq], out[cq] = 0.0, values
+    else:
+        out[pq] = np.where(where, 0.0, np.nan)
+        out[cq] = np.where(where, values, np.nan)
+
+
+def window_records(records: Mapping, quarters) -> pd.DataFrame:
+    """The records of a window's quarters, from :func:`load_detailed_items`
+    results keyed by (year, quarter)."""
+    return pd.concat([records[q] for q in quarters], ignore_index=True)
+
+
+def build_detailed_items(
+    frame: pd.DataFrame, records: pd.DataFrame, steps: ItemSteps
+) -> pd.DataFrame:
+    """FMLI rows with the kept food, shelter and utilities written back.
+
+    ``frame`` holds raw FMLI rows (any quarters in :data:`COVERAGE`) with
+    :data:`ITEM_FRAME_COLUMNS`; ``records`` holds every record
+    :func:`load_detailed_items` returns for those quarters' units. Each
+    kept summary is FMLI's total (last plus this quarter) less the records
+    removed from it, written to the this-quarter column with zero in last
+    quarter's, so with :meth:`ItemSteps.all_off` every pair sums to FMLI's
+    exactly.
+
+    Rules that empty a summary also zero it, so
+    :func:`spm_calculator.ce_bls_shares.apply_bls_paper_definition` changes
+    nothing after them: ``pay`` zeroes ``RNTAPY`` (moving any kept cents to
+    ``RNTXRP``) and ``FDMAP``; ``other_lodging`` with ``vacation`` zeroes
+    ``OTHLOD``, moving shielded current-home amounts to ``OWNDWE``;
+    ``vacation`` zeroes ``MRTPRNO`` (to ``EMRTPNO``) and the vacation
+    utility memos, whose kept amounts ``UTIL`` holds. The
+    :data:`~spm_calculator.ce_bls_shares.HOME_EQUITY_INPUTS` columns hold
+    the kept home-equity amounts. The food rule writes ``FOOD`` for every
+    row and sets ``GROCER`` missing. ``TELEPH`` and ``APPAR`` stay.
+
+    Returns:
+        A copy of ``frame`` with those columns and :data:`REPORT_COLUMNS`.
+
+    Raises:
+        ValueError: On missing columns, repeated units, or a record whose
+            unit is not in ``frame``.
+    """
+    if not isinstance(steps, ItemSteps):
+        raise TypeError("steps must be an ItemSteps")
+    missing = [c for c in _REQUIRED_FRAME if c not in frame]
+    if missing:
+        raise ValueError(f"The item build needs FMLI columns {missing}")
+    n = len(frame)
+    key = pd.MultiIndex.from_arrays(
+        [
+            pd.to_numeric(frame[c], errors="raise").to_numpy(dtype=np.int64)
+            for c in ("ce_year", "ce_quarter", "NEWID")
+        ]
+    )
+    if not key.is_unique:
+        raise ValueError("Units repeat within a quarter")
+    row = key.get_indexer(
+        pd.MultiIndex.from_arrays(
+            [
+                records[c].to_numpy(dtype=np.int64)
+                for c in ("ce_year", "ce_quarter", "NEWID")
+            ]
+        )
+    )
+    if (row < 0).any():
+        raise ValueError(
+            f"{int((row < 0).sum())} records name units not in the frame"
+        )
+    cutenure = pd.to_numeric(frame["CUTENURE"], errors="coerce").to_numpy(
+        dtype=float
+    )
+    reason = tag_records(records, cutenure[row], steps)
+    ucc = records["UCC"].to_numpy()
+    leaf = records["leaf"].astype(str).to_numpy()
+    amount = records["amount"].to_numpy(dtype=float)
+
+    def per_row(mask: np.ndarray) -> np.ndarray:
+        # bincount returns integers when no record matches.
+        return np.bincount(
+            row[mask], weights=amount[mask], minlength=n
+        ).astype(float)
+
+    removed = reason > 0
+    rem = {name: per_row(removed & (leaf == name)) for name in LEAVES}
+    by_reason = {
+        name: per_row(reason == code)
+        for code, name in enumerate(REASONS)
+        if code
+    }
+    leaf_total = sum(rem[name] for name in LEAVES)
+    reason_total = sum(by_reason.values())
+    if np.abs(leaf_total - reason_total).max(initial=0.0) > 1e-6:
+        raise AssertionError("Removed dollars by leaf and by reason differ")
+
+    out = frame.copy()
+    kept = {
+        "MRTINT": _total(frame, "MRTINT") - rem["MRTINT"],
+        "OWNDWE": _total(frame, "OWNDWE")
+        - (rem["MRTINT"] + rem["PROPTX"] + rem["MRPINS"]),
+        "RNTXRP": _total(frame, "RNTXRP") - rem["RNTXRP"],
+        "RNTAPY": _total(frame, "RNTAPY") - rem["RNTAPY"],
+        "RENDWE": _total(frame, "RENDWE") - (rem["RNTXRP"] + rem["RNTAPY"]),
+        "OTHLOD": _total(frame, "OTHLOD") - rem["OTHLOD"],
+        "SHELT": _total(frame, "SHELT")
+        - (
+            rem["MRTINT"]
+            + rem["PROPTX"]
+            + rem["MRPINS"]
+            + rem["RNTXRP"]
+            + rem["RNTAPY"]
+            + rem["OTHLOD"]
+        ),
+        "EMRTPNO": _total(frame, "EMRTPNO") - rem["EMRTPNO"],
+        "MRTPRNO": _total(frame, "MRTPRNO") - rem["MRTPRNO"],
+        "UTIL": _total(frame, "UTIL")
+        - sum(rem[name] for name in UTILITY_LEAVES),
+        "UTILOWN": _total(frame, "UTILOWN")
+        - per_row(removed & np.isin(ucc, UTILOWN_UCCS)),
+        "UTILRNT": _total(frame, "UTILRNT")
+        - per_row(removed & np.isin(ucc, UTILRNT_UCCS)),
+        "FDMAP": _total(frame, "FDMAP") - rem["FDMAP"],
+        "FDAWAY": _total(frame, "FDAWAY") - rem["FDMAP"],
+    }
+    if steps.pay:
+        kept["RNTXRP"] = kept["RNTXRP"] + kept["RNTAPY"]
+        kept["RNTAPY"] = np.zeros(n)
+        kept["FDMAP"] = np.zeros(n)
+    if steps.other_lodging and steps.vacation:
+        kept["OWNDWE"] = kept["OWNDWE"] + kept["OTHLOD"]
+        kept["OTHLOD"] = np.zeros(n)
+    if steps.vacation:
+        kept["EMRTPNO"] = kept["EMRTPNO"] + kept["MRTPRNO"]
+        kept["MRTPRNO"] = np.zeros(n)
+        kept["UTILOWN"] = np.zeros(n)
+        kept["UTILRNT"] = np.zeros(n)
+    for name in (
+        "MRTINT",
+        "OWNDWE",
+        "RNTXRP",
+        "RNTAPY",
+        "RENDWE",
+        "OTHLOD",
+        "SHELT",
+        "EMRTPNO",
+        "MRTPRNO",
+        "UTIL",
+        "UTILOWN",
+        "UTILRNT",
+    ):
+        _write(out, name, kept[name])
+    for name in ("FDMAP", "FDAWAY"):
+        _write(out, name, kept[name], _has_data(frame, name))
+
+    # Food.
+    has_grocer = _has_data(frame, "GROCER")
+    if "FOODPQ" in frame or "FOODCQ" in frame:
+        old_food = np.where(
+            has_grocer,
+            FOOD_AT_HOME_GROCERY_SHARE * _total_if(frame, "GROCER")
+            + kept["FDAWAY"],
+            _total(frame, "FOOD") - rem["FDMAP"],
+        )
+    else:
+        old_food = (
+            FOOD_AT_HOME_GROCERY_SHARE * _total_if(frame, "GROCER")
+            + kept["FDAWAY"]
+        )
+    change = np.zeros(n)
+    if steps.food_at_home == "fmli":
+        if "FOODPQ" in frame or "FOODCQ" in frame:
+            _write(
+                out,
+                "FOOD",
+                _total(frame, "FOOD") - rem["FDMAP"],
+                _has_data(frame, "FOOD"),
+            )
+    else:
+        quarter_key = (
+            pd.to_numeric(frame["ce_year"]).to_numpy() * 10
+            + pd.to_numeric(frame["ce_quarter"]).to_numpy()
+        )
+        rewrite = (
+            np.ones(n, dtype=bool)
+            if steps.food_at_home == "all_quarters"
+            else quarter_key >= 20242
+        )
+        grocery = per_row(ucc == 790210)
+        prepared = per_row(ucc == 190904)
+        at_home = FOOD_AT_HOME_GROCERY_SHARE * grocery + prepared
+        if has_grocer[~rewrite].any():
+            raise ValueError("GROCER rows must take the food-at-home rule")
+        new_food = np.where(rewrite, at_home + kept["FDAWAY"], old_food)
+        if not np.isfinite(new_food).all():
+            raise ValueError("Food is missing for rows the rule keeps")
+        fdhome = np.where(rewrite, at_home, _total_if(frame, "FDHOME"))
+        _write(out, "FOOD", new_food)
+        _write(out, "FDHOME", fdhome)
+        out["GROCERPQ"], out["GROCERCQ"] = np.nan, np.nan
+        change = new_food - old_food
+
+    for name, (pq, cq) in HOME_EQUITY_COLUMNS.items():
+        uccs = HOME_EQUITY_UCCS[name]
+        out[pq] = 0.0
+        out[cq] = per_row((reason == 0) & np.isin(ucc, uccs))
+    for code, name in enumerate(REASONS):
+        if code:
+            out[f"item_removed_{name}"] = by_reason[name]
+    out["item_food_at_home_change"] = change
+    out["item_no_property_code_kept"] = per_row(
+        (reason == 0) & np.isin(ucc, NO_PROPERTY_CODE_UCCS)
+    )
+    out["item_unclassified_kept"] = per_row(
+        (reason == 0) & (records["expn_class"].to_numpy() == _CLASS["unknown"])
+    )
+    for column in ("TELEPHPQ", "TELEPHCQ"):
+        if column in frame and not out[column].equals(frame[column]):
+            raise AssertionError("Telephone service changed")
+    return out
+
+
+def _total_if(frame: pd.DataFrame, summary: str) -> np.ndarray:
+    pq, cq = pair(summary)
+    if pq not in frame and cq not in frame:
+        return np.zeros(len(frame))
+    return _total(frame, summary)
+
+
+def record_reasons(
+    frame: pd.DataFrame, records: pd.DataFrame, steps: ItemSteps
+) -> pd.DataFrame:
+    """Dollars of records by reason, leaf and ``CUTENURE``, for receipts."""
+    key = pd.MultiIndex.from_arrays(
+        [
+            pd.to_numeric(frame[c]).to_numpy(dtype=np.int64)
+            for c in ("ce_year", "ce_quarter", "NEWID")
+        ]
+    )
+    row = key.get_indexer(
+        pd.MultiIndex.from_arrays(
+            [
+                records[c].to_numpy(dtype=np.int64)
+                for c in ("ce_year", "ce_quarter", "NEWID")
+            ]
+        )
+    )
+    if (row < 0).any():
+        raise ValueError("records name units not in the frame")
+    tenure = pd.to_numeric(frame["CUTENURE"]).to_numpy(dtype=float)[row]
+    reason = tag_records(records, tenure, steps)
+    table = pd.DataFrame(
+        {
+            "reason": np.asarray(REASONS, dtype=object)[reason],
+            "leaf": records["leaf"].astype(str).to_numpy(),
+            "cutenure": tenure,
+            "amount": records["amount"].to_numpy(),
+        }
+    )
+    return table.groupby(["reason", "leaf", "cutenure"], as_index=False)[
+        "amount"
+    ].sum()
+
+
+# --- Band reports ---------------------------------------------------------
+def band_item_pieces(frame: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """In-band means of :data:`REPORT_COLUMNS` in threshold-year 2A2C
+    dollars, pooled and by tenure.
+
+    ``frame`` is a normalized expenditure frame built from
+    :func:`build_detailed_items` output, which carries the report columns
+    through the sample and construction stages.
+    """
+    factor = (
+        4.0
+        * frame["inflation_factor"].to_numpy(dtype=float)
+        * (REFERENCE_RAW_SCALE / frame["equiv_scale"]).to_numpy(dtype=float)
+    )
+    weights = frame["ce_weight"].to_numpy(dtype=float)
+    mask = band_mask(frame["fcsuti_2a2c"].to_numpy(dtype=float), weights)
+    tenure = frame["tenure_type"].to_numpy(dtype=object)
+    pieces = {
+        c: frame[c].to_numpy(dtype=float) * factor for c in REPORT_COLUMNS
+    }
+
+    def means(use: np.ndarray) -> dict[str, float]:
+        return {
+            c.removeprefix("item_"): float(
+                np.average(values[use], weights=weights[use])
+            )
+            for c, values in pieces.items()
+        }
+
+    out = {"pooled": means(mask)}
+    for name in TENURES:
+        use = mask & (tenure == name)
+        out[name] = means(use) if use.any() else dict(out["pooled"])
+    return out
+
+
+def sample_item_totals(frame: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """Weighted annual means of :data:`REPORT_COLUMNS` over every sample
+    unit, in collection-year dollars, by ``CUTENURE`` code."""
+    weights = pd.to_numeric(frame["FINLWT21"]).to_numpy(dtype=float)
+    code = pd.to_numeric(frame["CUTENURE"]).to_numpy()
+    out = {}
+    for value in sorted(set(code.tolist())):
+        use = code == value
+        out[str(int(value))] = {
+            c.removeprefix("item_"): float(
+                4.0
+                * np.average(
+                    frame[c].to_numpy(dtype=float)[use], weights=weights[use]
+                )
+            )
+            for c in REPORT_COLUMNS
+        }
+    return out

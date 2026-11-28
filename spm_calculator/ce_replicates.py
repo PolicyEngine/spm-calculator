@@ -54,7 +54,7 @@ from __future__ import annotations
 import math
 import statistics
 from dataclasses import dataclass
-from typing import Mapping, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -370,6 +370,9 @@ def replicate_estimates(
     tenure_policy: str = "exclude_5_6_code3_mortgage",
     median_share: float = MEDIAN_SHARE,
     cpi_series: Optional[Mapping[str, pd.Series]] = None,
+    normalize: Optional[
+        Callable[[pd.DataFrame], tuple[pd.DataFrame, dict]]
+    ] = None,
 ) -> ReplicateEstimates:
     """Rerun the threshold estimator under each replicate weight.
 
@@ -388,6 +391,13 @@ def replicate_estimates(
             :func:`spm_calculator.ce_inkind_stage.prepare_out_of_pocket`,
             which this matches on the full sample. Principal and
             annualization keep their defaults, which the band means need.
+        normalize: Selects each run's sample in place of
+            :func:`spm_calculator.ce_threshold.normalize_ce_sample` with
+            ``youth_policy`` and ``tenure_policy``, which it then ignores;
+            for example
+            :func:`spm_calculator.ce_bls_sample.bls_sample_normalizer`.
+            It takes the reweighted frame and returns the sample and its
+            diagnostics.
 
     When ``frame`` carries
     :data:`spm_calculator.ce_internet.INTERNET_COLUMN`, each replicate adds
@@ -416,9 +426,12 @@ def replicate_estimates(
         sample = (
             base if number == 0 else reweight(base, weights[:, number - 1])
         )
-        normalized, _ = normalize_ce_sample(
-            sample, youth_policy=youth_policy, tenure_policy=tenure_policy
-        )
+        if normalize is None:
+            normalized, _ = normalize_ce_sample(
+                sample, youth_policy=youth_policy, tenure_policy=tenure_policy
+            )
+        else:
+            normalized, _ = normalize(sample)
         expenditures, construction = construct_normalized_expenditures(
             normalized, target_year, cpi_series=cpi_series
         )
