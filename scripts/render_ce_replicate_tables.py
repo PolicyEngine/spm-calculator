@@ -31,6 +31,13 @@ RUN_NAMES = {
     "package": "Package composite CPI",
     "fcsuti": "BLS's FCSUti index",
 }
+#: The runs with BLS's written definitions, by deflator.
+DEFINITION_RUN_NAMES = {
+    "package_bls_definition": "Package composite CPI",
+    "fcsuti_bls_definition": "BLS's FCSUti index",
+}
+#: The main estimate: BLS's written definitions and BLS's FCSUti index.
+MAIN_RUN = "fcsuti_bls_definition"
 AMOUNT_NAMES = {
     "imputed_total": "All imputed benefits",
     "rental_assistance_per_renter": "Rental assistance per renter",
@@ -86,7 +93,25 @@ def _levels_table(receipt: dict, run: str) -> str:
     return _table(_tenure_header("Year"), rows)
 
 
-def _growth_table(receipt: dict) -> str:
+def _gap_table(receipt: dict, run: str) -> str:
+    """Gap to BLS in percent with home internet and benefits, with its
+    standard error, which treats BLS's threshold as fixed."""
+    years = receipt["runs"][run]["years"]
+    rows = []
+    for year in YEARS:
+        record = years[year]
+        cells = [year]
+        for tenure in TENURES:
+            block = record["with_in_kind"][tenure]
+            published = record["bls"]["thresholds"][tenure]
+            gap = 100 * (block["estimate"] / published - 1)
+            error = 100 * block["standard_error"] / published
+            cells.append(f"{_signed(gap)} ({error:.2f})")
+        rows.append(cells)
+    return _table(_tenure_header("Year"), rows)
+
+
+def _growth_table(receipt: dict, runs: dict = RUN_NAMES) -> str:
     header = [
         "Tenure",
         "With home internet",
@@ -96,8 +121,8 @@ def _growth_table(receipt: dict) -> str:
         "Imputed terms removed",
     ]
     rows = []
-    for run in ("package", "fcsuti"):
-        rows.append([RUN_NAMES[run], "", "", "", "", ""])
+    for run, label in runs.items():
+        rows.append([label, "", "", "", "", ""])
         block = receipt["runs"][run]["growth"]["2022-2025"]
         for tenure in TENURES:
             without = block["without_in_kind"][tenure]
@@ -166,13 +191,16 @@ def render_tables(receipt: dict, components: dict) -> dict[str, str]:
         "growth": _growth_table(receipt),
         "year_over_year": _year_over_year_table(receipt, "package"),
         "amounts": _amounts_table(receipt, components),
+        "levels_bls_definition": _levels_table(receipt, MAIN_RUN),
+        "gaps_bls_definition": _gap_table(receipt, MAIN_RUN),
+        "growth_bls_definition": _growth_table(receipt, DEFINITION_RUN_NAMES),
     }
 
 
 def summarize(receipt: dict) -> dict:
     """Figures the docs prose quotes."""
     out = {}
-    for run in RUN_NAMES:
+    for run in (*RUN_NAMES, *DEFINITION_RUN_NAMES):
         record = receipt["runs"][run]
         ratios = record["ratio_to_bls_standard_error_range"]
         years = record["years"]
@@ -194,6 +222,18 @@ def summarize(receipt: dict) -> dict:
             "ratio_to_bls_with": ratios["with_in_kind"],
             "ratio_to_bls_within": [min(within), max(within)],
             "level_df_range": [min(dfs), max(dfs)],
+            "gap_standard_error_points": {
+                t: [
+                    f(
+                        100
+                        * years[y]["with_in_kind"][t]["standard_error"]
+                        / years[y]["bls"]["thresholds"][t]
+                        for y in YEARS
+                    )
+                    for f in (min, max)
+                ]
+                for t in TENURES
+            },
             "fraction_missing_range": [min(fractions), max(fractions)],
             "growth_2022_2025": {
                 key: {

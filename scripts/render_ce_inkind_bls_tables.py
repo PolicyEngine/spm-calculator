@@ -30,11 +30,14 @@ TENURE_NAMES = {
     "owner_with_mortgage": "Owner with mortgage",
     "owner_without_mortgage": "Owner without mortgage",
 }
-#: Shelter pieces BLS's papers leave out.
+#: Shelter pieces BLS's papers and slides leave out. Home-equity principal
+#: and interest are parts of the owned-home pieces.
 OUTSIDE_BLS_SHELTER = (
     "other_lodging",
     "vacation_home_principal",
     "rent_as_pay",
+    "home_equity_principal",
+    "home_equity_interest",
 )
 GAP_ROWS = (
     ("imputed", "Imputed benefits"),
@@ -194,6 +197,32 @@ def summarize(receipt: dict) -> dict:
                 )
                 for t in TENURES
             }
+            block["home_equity_dollars"] = {
+                t: {
+                    piece: _range(
+                        data[y]["with_in_kind"]["band_pieces"][t][piece]
+                        for y in years
+                    )
+                    for piece in (
+                        "home_equity_principal",
+                        "home_equity_interest",
+                    )
+                }
+                for t in TENURES
+            }
+            block["home_equity_share_of_shelter_excess_percent"] = _range(
+                100
+                * (
+                    data[y]["with_in_kind"]["band_pieces"][t][
+                        "home_equity_principal"
+                    ]
+                    + data[y]["with_in_kind"]["band_pieces"][t][
+                        "home_equity_interest"
+                    ]
+                )
+                / data[y]["shelter_excess_dollars"][t]
+                for y, t in cells
+            )
             block["other_lodging_dollars"] = _range(
                 data[y]["with_in_kind"]["band_pieces"][t]["other_lodging"]
                 for y, t in cells

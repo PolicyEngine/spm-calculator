@@ -14,7 +14,10 @@ composite CPI and with BLS's FCSUti index, and records:
   and ``other_separate``; see ``spm_calculator.ce_bls_shares``), each figure
   under its accounting's key;
 - the same replication with the shelter, utilities and food definitions in
-  BLS's papers.
+  BLS's papers and slides, which leave out home-equity loans and lines of
+  credit; each unit's home-equity amounts come from the MTBI file beside its
+  FMLI file (``spm_calculator.ce_bls_shares.read_home_equity``), and their
+  sums must reproduce the FMLI mortgage principal and interest summaries.
 
 The in-band means must reproduce every threshold. The runs with the
 replication's own definitions must match
@@ -59,7 +62,9 @@ from scripts.replicate_ce_inkind import (
 from spm_calculator.ce_bls_shares import (
     ACCOUNTINGS,
     DEFINITION_COLUMNS,
+    HOME_EQUITY_INPUTS,
     IMPUTED,
+    MTBI_TOLERANCE,
     TENURES,
     BandComponents,
     apply_bls_paper_definition,
@@ -72,6 +77,7 @@ from spm_calculator.ce_bls_shares import (
     imputed_share_beyond_inflation,
     level_gap,
     mean_components,
+    read_home_equity,
     read_threshold_shares,
     removed_by_bls_paper_definition,
     unit_components,
@@ -140,7 +146,8 @@ RUNS = {
 }
 LIMITATIONS = [
     "BLS's band means come from its shares of its thresholds; BLS has published neither its code nor unit-level values",
-    "BLS's written definitions come from Garner and Munoz (2021); BLS's current code may differ, and its thresholds also carry later refinements and corrections",
+    "BLS's written definitions come from Garner and Munoz (2021) and, for home-equity loans and lines of credit, from Garner's 2019 and 2020 Brookings slides; BLS's current code may differ, and its thresholds also carry later refinements and corrections",
+    "BLS's slides name no UCCs for home-equity loans and lines of credit, so the definition runs remove the four the CE dictionary names: principal (UCCs 830203 and 880120) from owned-home principal and interest (UCCs 220313 and 880110) from shelter",
     "FMLI's vacation-home utility summaries leave out coal, wood and other fuels for vacation homes (UCCs 250913 and 250914), so the definition runs keep those fuels",
     "Removing imputed terms holds each band as it stands; the replication's own with-and-without runs show how far rank shifts move that",
     "We take home internet from CE UCC 690114 alone and price it with CPI-U CUUR0000SEEE03; BLS has not published the UCCs or the price series behind its home internet term",
@@ -177,13 +184,42 @@ def largest_difference(ours, expected, what: str, tolerance: float) -> float:
     return largest
 
 
-def definition_check(window: pd.DataFrame, target: int, cpi: dict) -> dict:
+def mtbi_record(checks: list[dict]) -> dict:
+    """The MTBI home-equity checks of a window's quarters, combined."""
+    summaries = {}
+    for name in checks[0]["summaries"]:
+        parts = [check["summaries"][name] for check in checks]
+        summaries[name] = {
+            "fmli": parts[0]["fmli"],
+            "mtbi_uccs": parts[0]["mtbi_uccs"],
+            "mtbi_sign": parts[0]["mtbi_sign"],
+            "records": sum(part["records"] for part in parts),
+            "records_against_sign": sum(
+                part["records_against_sign"] for part in parts
+            ),
+            "largest_unit_gap_dollars": max(
+                part["largest_unit_gap_dollars"] for part in parts
+            ),
+        }
+    return {
+        "quarters": len(checks),
+        "fmli_records": sum(check["units"] for check in checks),
+        "tolerance_dollars": MTBI_TOLERANCE,
+        "summaries": summaries,
+    }
+
+
+def definition_check(
+    window: pd.DataFrame, target: int, cpi: dict, mtbi_checks: list[dict]
+) -> dict:
     """Largest unit errors of BLS's written definitions against what they name.
 
     With one price index for every component, each unit keeps its price
     factor under both definitions, so its shelter, utilities and food must
     fall by exactly the amounts the definitions remove, and its home
-    internet must not move.
+    internet must not move. ``mtbi_checks`` holds
+    :func:`~spm_calculator.ce_bls_shares.read_home_equity`'s check for each
+    quarter in the window.
     """
     before = with_home_internet(window, target, cpi).expenditures
     after = with_home_internet(
@@ -202,6 +238,8 @@ def definition_check(window: pd.DataFrame, target: int, cpi: dict) -> dict:
         removed["other_lodging"]
         + removed["rent_as_pay"]
         + removed["vacation_home_principal"]
+        + removed["home_equity_principal"]
+        + removed["home_equity_interest"]
     ).to_numpy() * factor
     expected_food = removed["meals_as_pay"].to_numpy() * factor
     expected_utilities = removed["vacation_utilities"].to_numpy() * factor
@@ -236,6 +274,7 @@ def definition_check(window: pd.DataFrame, target: int, cpi: dict) -> dict:
         raise RuntimeError(f"{target}: definitions miss by {errors}")
     return {
         "largest_unit_error_dollars": errors,
+        "mtbi_home_equity": mtbi_record(mtbi_checks),
         "units": len(before),
         "units_with_amount_removed": {
             piece: int((removed[piece] > 0).sum()) for piece in removed
@@ -629,7 +668,7 @@ def main() -> None:
 
     quarters = sorted({q for t in TARGETS for q in bls_quarter_window(t)})
     wanted = KEEP | IN_KIND_COLUMNS | set(DEFINITION_COLUMNS)
-    raw = {}
+    raw, home_equity, mtbi_checks = {}, {}, {}
     for quarter in quarters:
         frame = load_ce_quarter(
             *quarter, cache_dir=args.ce_cache, allow_download=False
@@ -640,6 +679,8 @@ def main() -> None:
         raw[quarter] = frame[[c for c in frame.columns if c in wanted]].copy()
         raw[quarter][INTERNET_COLUMN] = read_internet_costs(frame)
         raw[quarter].attrs = {}
+        # The imputation reads ``raw``; only the windows carry these.
+        home_equity[quarter], mtbi_checks[quarter] = read_home_equity(frame)
     print(f"Loaded {len(raw)} CE quarters", flush=True)
     fmli = pd.concat(raw.values(), ignore_index=True)
     units = load_ce_unit_inputs(quarters, cache_dir=args.ce_cache)
@@ -654,11 +695,15 @@ def main() -> None:
     imputation = impute_in_kind(ce_units, donors, config)
     print(f"Imputed in {time.time() - started:.0f}s", flush=True)
 
-    keep = KEEP | set(DEFINITION_COLUMNS)
+    keep = KEEP | set(DEFINITION_COLUMNS) | set(HOME_EQUITY_INPUTS)
 
     def window(target: int, definition: bool) -> pd.DataFrame:
         frame = pd.concat(
-            [raw[q] for q in bls_quarter_window(target)], ignore_index=True
+            [
+                pd.concat([raw[q], home_equity[q]], axis=1)
+                for q in bls_quarter_window(target)
+            ],
+            ignore_index=True,
         )
         frame = frame[[c for c in frame.columns if c in keep]]
         return apply_bls_paper_definition(frame) if definition else frame
@@ -710,13 +755,16 @@ def main() -> None:
 
     definition_checks = {
         str(target): definition_check(
-            window(target, False), target, deflators["fcsuti"]
+            window(target, False),
+            target,
+            deflators["fcsuti"],
+            [mtbi_checks[q] for q in bls_quarter_window(target)],
         )
         for target in TARGETS
     }
 
     receipt = {
-        "schema_version": 3,
+        "schema_version": 4,
         "generated_by": "scripts/compare_ce_inkind_bls_shares.py",
         "generated_on": datetime.now(timezone.utc).date().isoformat(),
         "classification": "current_retrospective_research",

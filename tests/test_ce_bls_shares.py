@@ -18,8 +18,14 @@ Invariants (stated in the PR and docs/ce-inkind-imputation.md):
    inflation sum to one.
 7. ``apply_bls_paper_definition`` lowers each unit's FCSUti by exactly the
    amounts it removes, takes both vacation-home utility summaries from
-   owners and the rented one from renters, needs no column beyond those
-   the comparison script loads, and changes nothing when applied twice.
+   owners and the rented one from renters, takes home-equity principal from
+   owned-home principal and home-equity interest from shelter for every
+   tenure, needs no column beyond those the comparison script loads, and
+   changes nothing when applied twice.
+8. ``read_home_equity`` returns the sum of each unit's MTBI records for the
+   home-equity UCCs, with the summaries' signs, split between FMLI's last and
+   this quarter by reference month, and stops unless the records for every
+   UCC behind ``EMRTPNO`` and ``MRTINT`` reproduce those summaries.
 
 The committed receipt must come from this code, reproduce its thresholds and
 growth from its own band means, and supply every table on the docs page.
@@ -27,6 +33,8 @@ growth from its own band means, and supply every table on the docs page.
 
 import json
 import re
+import zipfile
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -36,13 +44,16 @@ from hypothesis import strategies as st
 
 from scripts import render_ce_inkind_bls_tables as render
 from scripts.replicate_ce_inkind import KEEP
-from spm_calculator import ce_bls_shares
+from spm_calculator import ce_bls_shares, ce_threshold
 from spm_calculator.ce_bls_shares import (
     ACCOUNTINGS,
     COMMODITIES,
     COMPONENTS,
     DEFINITION_COLUMNS,
+    HOME_EQUITY_COLUMNS,
+    HOME_EQUITY_INPUTS,
     IMPUTED,
+    MTBI_TOLERANCE,
     OTHER,
     SHELTER_UTILITIES,
     TENURE_COMPONENTS,
@@ -59,6 +70,7 @@ from spm_calculator.ce_bls_shares import (
     imputed_share_beyond_inflation,
     level_gap,
     mean_components,
+    read_home_equity,
     read_threshold_shares,
     removed_by_bls_paper_definition,
     separate_share_errors,
@@ -66,6 +78,7 @@ from spm_calculator.ce_bls_shares import (
     unit_components,
 )
 from spm_calculator.ce_inkind_stage import add_in_kind, prepare_out_of_pocket
+from spm_calculator.ce_internet import mtbi_member
 from spm_calculator.ce_threshold import estimate_thresholds
 from spm_calculator.equivalence_scale import REFERENCE_RAW_SCALE
 from spm_calculator.published_thresholds import (
@@ -127,6 +140,15 @@ def definition_frame(seed: int, n: int = 60) -> pd.DataFrame:
         frame[f"UTIL{suffix}"] = (
             frame[f"UTIL{suffix}"] + frame[owned] + frame[rented]
         )
+    # Home-equity principal sits inside EMRTPNO and its interest inside
+    # OWNDWE, and so SHELT, as in FMLI.
+    for suffix, principal, (prn, interest) in zip(
+        ("PQ", "CQ"),
+        ("EMRTPNOP", "EMRTPNOC"),
+        zip(*HOME_EQUITY_COLUMNS.values()),
+    ):
+        frame[prn] = frame[principal] * rng.uniform(0, 0.5, n)
+        frame[interest] = frame[f"OWNDWE{suffix}"] * rng.uniform(0, 0.3, n)
     return frame
 
 
@@ -673,6 +695,8 @@ def test_definition_removes_exactly_what_it_names(seed):
             "other_lodging",
             "rent_as_pay",
             "vacation_home_principal",
+            "home_equity_principal",
+            "home_equity_interest",
             "vacation_utilities",
         ],
     ].sum(axis=1)
@@ -694,6 +718,7 @@ def test_definition_with_nothing_to_remove_reproduces_the_thresholds():
         for suffix in ("PQ", "CQ"):
             raw[f"{stem}{suffix}"] = 0.0
     raw["MRTPRNOP"] = raw["MRTPRNOC"] = 0.0
+    raw[list(HOME_EQUITY_INPUTS)] = 0.0
     for _, owned, rented in VACATION_UTILITIES:
         raw[owned] = raw[rented] = 0.0
     for suffix in ("PQ", "CQ"):
@@ -714,10 +739,92 @@ def test_definition_keeps_missing_food_missing():
     assert out["FOODPQ"].iloc[3:].notna().all()
 
 
-def test_definition_needs_its_columns():
-    raw = definition_frame(17).drop(columns=["OTHLODPQ"])
-    with pytest.raises(ValueError, match="OTHLODPQ"):
+@pytest.mark.parametrize(
+    "column", ["OTHLODPQ", "EMRTPNOC", *HOME_EQUITY_INPUTS]
+)
+def test_definition_needs_its_columns(column):
+    raw = definition_frame(17).drop(columns=[column])
+    with pytest.raises(ValueError, match=column):
         apply_bls_paper_definition(raw)
+    with pytest.raises(ValueError, match=column):
+        removed_by_bls_paper_definition(raw)
+
+
+@PROPERTY
+@given(seed=st.integers(0, 10_000))
+def test_definition_removes_home_equity_for_every_tenure(seed):
+    """Home-equity principal leaves EMRTPNO and its interest leaves SHELT and
+    OWNDWE, in each quarter half, for owners and renters alike; nothing else
+    in shelter moves when the other removed amounts are zero."""
+    raw = definition_frame(seed)
+    for stem in ("OTHLOD", "RNTAPY"):
+        for suffix in ("PQ", "CQ"):
+            raw[f"SHELT{suffix}"] = (
+                raw[f"SHELT{suffix}"] - raw[f"{stem}{suffix}"]
+            )
+            raw[f"{stem}{suffix}"] = 0.0
+    raw["MRTPRNOP"] = raw["MRTPRNOC"] = 0.0
+    out = apply_bls_paper_definition(raw)
+    (prn_pq, prn_cq), (int_pq, int_cq) = HOME_EQUITY_COLUMNS.values()
+    for column, part in (("EMRTPNOP", prn_pq), ("EMRTPNOC", prn_cq)):
+        np.testing.assert_allclose(out[column], raw[column] - raw[part])
+    for suffix, part in (("PQ", int_pq), ("CQ", int_cq)):
+        for stem in ("SHELT", "OWNDWE"):
+            np.testing.assert_allclose(
+                out[f"{stem}{suffix}"], raw[f"{stem}{suffix}"] - raw[part]
+            )
+        np.testing.assert_array_equal(
+            out[f"RNTXRP{suffix}"], raw[f"RNTXRP{suffix}"]
+        )
+    assert (out[list(HOME_EQUITY_INPUTS)] == 0).all().all()
+    removed = removed_by_bls_paper_definition(raw)
+    np.testing.assert_allclose(
+        removed["home_equity_principal"], raw[prn_pq] + raw[prn_cq]
+    )
+    np.testing.assert_allclose(
+        removed["home_equity_interest"], raw[int_pq] + raw[int_cq]
+    )
+    assert (
+        (removed[["home_equity_principal", "home_equity_interest"]] > 0)
+        .all()
+        .all()
+    )
+    # Through the replication's stages, shelter falls by exactly the
+    # home-equity amounts, renters' included.
+    before = prepare_out_of_pocket(raw, 2024, cpi_series=flat_cpi())
+    after = prepare_out_of_pocket(out, 2024, cpi_series=flat_cpi())
+    a, b = before.expenditures, after.expenditures
+    factor = 4 * REFERENCE_RAW_SCALE / a["equiv_scale"]
+    drop = (
+        unit_components(a)["shelter"] / a["inflation_factor"]
+        - unit_components(b)["shelter"] / b["inflation_factor"]
+    ) / factor
+    by_unit = (
+        removed["home_equity_principal"] + removed["home_equity_interest"]
+    )
+    expected = by_unit.set_axis(raw["NEWID"]).loc[a["NEWID"]].to_numpy()
+    np.testing.assert_allclose(drop, expected, atol=1e-6)
+    renters = (a["tenure_type"] == "renter").to_numpy()
+    assert renters.any() and (expected[renters] > 0).all()
+    pd.testing.assert_frame_equal(apply_bls_paper_definition(out), out)
+
+
+def test_definition_keeps_missing_mortgage_interest_summaries_optional():
+    """``MRTINT`` loses the interest when the frame carries it, and the
+    definition runs without it."""
+    raw = definition_frame(37)
+    (_, _), (int_pq, int_cq) = HOME_EQUITY_COLUMNS.values()
+    raw["MRTINTPQ"] = raw[int_pq] + 10.0
+    raw["MRTINTCQ"] = raw[int_cq] + 20.0
+    out = apply_bls_paper_definition(raw)
+    np.testing.assert_allclose(out["MRTINTPQ"], 10.0)
+    np.testing.assert_allclose(out["MRTINTCQ"], 20.0)
+    without = apply_bls_paper_definition(
+        raw.drop(columns=["MRTINTPQ", "MRTINTCQ"])
+    )
+    pd.testing.assert_frame_equal(
+        without, out.drop(columns=["MRTINTPQ", "MRTINTCQ"])
+    )
 
 
 def test_definition_removes_vacation_utilities_by_tenure():
@@ -760,7 +867,13 @@ def test_declared_columns_suffice(food):
         for suffix in ("PQ", "CQ"):
             raw[f"GROCER{suffix}"] = raw[f"FDHOME{suffix}"] / 0.8
         raw = raw.drop(columns=["FOODPQ", "FOODCQ", "FDHOMEPQ", "FDHOMECQ"])
-    raw = raw[[c for c in raw.columns if c in KEEP | set(DEFINITION_COLUMNS)]]
+    raw = raw[
+        [
+            c
+            for c in raw.columns
+            if c in KEEP | set(DEFINITION_COLUMNS) | set(HOME_EQUITY_INPUTS)
+        ]
+    ]
     removed = removed_by_bls_paper_definition(raw)
     before = prepare_out_of_pocket(raw, 2024, cpi_series=flat_cpi())
     after = prepare_out_of_pocket(
@@ -800,6 +913,29 @@ def test_shelter_pieces_sum_to_shelter(seed):
     band = band_definition_pieces(frame)
     components = band_components(frame)
     shelter_names = list(pieces.columns)
+    assert not set(HOME_EQUITY_COLUMNS) & set(shelter_names)
+    mask = band_mask(
+        frame["fcsuti_2a2c"].to_numpy(), frame["ce_weight"].to_numpy()
+    )
+    quarterly = (
+        4
+        * frame["inflation_factor"]
+        * REFERENCE_RAW_SCALE
+        / frame["equiv_scale"]
+    )
+    for name, (pq, cq) in HOME_EQUITY_COLUMNS.items():
+        values = ((frame[pq] + frame[cq]) * quarterly).to_numpy()
+        assert band["pooled"][name] == pytest.approx(
+            np.average(values[mask], weights=frame["ce_weight"][mask])
+        )
+    # Each home-equity piece is part of an owned-home piece.
+    for group in band.values():
+        assert group["home_equity_principal"] <= group[
+            "owned_home_principal"
+        ] * (1 + 1e-12)
+        assert group["home_equity_interest"] <= group["owned_home"] * (
+            1 + 1e-12
+        )
     assert sum(band["pooled"][p] for p in shelter_names) == pytest.approx(
         components.pooled["shelter"], rel=1e-9
     )
@@ -815,6 +951,215 @@ def test_shelter_pieces_reject_a_frame_that_fails_the_identity():
     run = prepare_out_of_pocket(raw, 2024, cpi_series=flat_cpi())
     with pytest.raises(ValueError, match="pieces"):
         shelter_pieces(run.expenditures)
+
+
+# ---------------------------------------------------------------------------
+# Invariant 8: home-equity amounts from the MTBI file
+# ---------------------------------------------------------------------------
+
+
+def _bundle_frames(tmp_path, fmli: pd.DataFrame, mtbi: pd.DataFrame):
+    bundle = tmp_path / "intrvw19.zip"
+    with zipfile.ZipFile(bundle, "w") as archive:
+        archive.writestr("intrvw19/fmli193.csv", fmli.to_csv(index=False))
+        archive.writestr("intrvw19/mtbi193.csv", mtbi.to_csv(index=False))
+    fmli.attrs["source"] = {
+        "bundle_path": str(bundle),
+        "member": "intrvw19/fmli193.csv",
+    }
+    return fmli
+
+
+def _mortgage_fixture() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """2019Q3 interviews: one with a first mortgage and a home-equity line,
+    one with a home-equity loan, one with neither. July to September 2019
+    is this quarter, April to June last quarter."""
+    mtbi = pd.DataFrame(
+        {
+            "NEWID": [101, 101, 101, 101, 101, 102, 102, 102, 102],
+            "UCC": [
+                "830201",
+                "880120",
+                "880120",
+                "220311",
+                "880110",
+                "830203",
+                "220313",
+                "220313",
+                "690114",
+            ],
+            "COST": [
+                -300.0,
+                -40.0,
+                -20.0,
+                500.0,
+                30.0,
+                -90.0,
+                15.0,
+                5.0,
+                60.0,
+            ],
+            "REF_YR": [2019] * 9,
+            "REF_MO": [5, 6, 7, 7, 8, 4, 6, 9, 7],
+        }
+    )
+    fmli = pd.DataFrame(
+        {
+            "NEWID": [101, 102, 103],
+            "ce_year": 2019,
+            "ce_quarter": 3,
+            "EMRTPNOP": [340.0, 90.0, 0.0],
+            "EMRTPNOC": [20.0, 0.0, np.nan],
+            "MRTINTPQ": [0.0, 15.0, 0.0],
+            "MRTINTCQ": [530.0, 5.0, 0.0],
+        }
+    )
+    return fmli, mtbi
+
+
+def test_home_equity_comes_from_its_mtbi_records(tmp_path):
+    fmli, mtbi = _mortgage_fixture()
+    amounts, check = read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
+    assert list(amounts.columns) == list(HOME_EQUITY_INPUTS)
+    assert amounts.index.equals(fmli.index)
+    (prn_pq, prn_cq), (int_pq, int_cq) = HOME_EQUITY_COLUMNS.values()
+    assert amounts[prn_pq].tolist() == [40.0, 90.0, 0.0]
+    assert amounts[prn_cq].tolist() == [20.0, 0.0, 0.0]
+    assert amounts[int_pq].tolist() == [0.0, 15.0, 0.0]
+    assert amounts[int_cq].tolist() == [30.0, 5.0, 0.0]
+    assert check["units"] == 3
+    principal = check["summaries"]["home_equity_principal"]
+    assert principal["fmli"] == ["EMRTPNOP", "EMRTPNOC"]
+    assert principal["mtbi_sign"] == -1.0
+    assert principal["records"] == 4
+    assert principal["records_against_sign"] == 0
+    assert principal["largest_unit_gap_dollars"] == 0.0
+    assert check["summaries"]["home_equity_interest"]["records"] == 4
+
+
+def test_home_equity_reads_through_the_definition(tmp_path):
+    """The amounts read from the MTBI file are what the definition takes
+    from EMRTPNO and MRTINT, leaving the first mortgage's."""
+    fmli, mtbi = _mortgage_fixture()
+    amounts, _ = read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
+    raw = definition_frame(41, n=3)
+    raw[list(HOME_EQUITY_INPUTS)] = amounts.to_numpy()
+    for column in ("EMRTPNOP", "EMRTPNOC", "MRTINTPQ", "MRTINTCQ"):
+        raw[column] = fmli[column].to_numpy()
+    out = apply_bls_paper_definition(raw)
+    np.testing.assert_allclose(out["EMRTPNOP"], [300.0, 0.0, 0.0])
+    np.testing.assert_allclose(out["EMRTPNOC"], [0.0, 0.0, 0.0])
+    np.testing.assert_allclose(out["MRTINTPQ"], [0.0, 0.0, 0.0])
+    np.testing.assert_allclose(out["MRTINTCQ"], [500.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize(
+    ("column", "bump"),
+    [("EMRTPNOP", 0.02), ("EMRTPNOC", -5.0), ("MRTINTCQ", 1.0)],
+)
+def test_home_equity_stops_when_mtbi_misses_fmli(tmp_path, column, bump):
+    fmli, mtbi = _mortgage_fixture()
+    fmli.loc[0, column] += bump
+    with pytest.raises(ValueError, match=f"miss {column}"):
+        read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
+
+
+def test_home_equity_accepts_gaps_within_tolerance(tmp_path):
+    fmli, mtbi = _mortgage_fixture()
+    fmli.loc[0, "EMRTPNOP"] += MTBI_TOLERANCE / 2
+    _, check = read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
+    gap = check["summaries"]["home_equity_principal"][
+        "largest_unit_gap_dollars"
+    ]
+    assert gap == pytest.approx(MTBI_TOLERANCE / 2)
+
+
+def test_home_equity_counts_records_against_the_summary_sign(tmp_path):
+    """A positive principal record is counted, and still has to reconcile."""
+    fmli, mtbi = _mortgage_fixture()
+    mtbi.loc[5, "COST"] = 90.0
+    fmli.loc[1, "EMRTPNOP"] = -90.0
+    _, check = read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
+    assert (
+        check["summaries"]["home_equity_principal"]["records_against_sign"]
+        == 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (
+            lambda f, m: m.__setitem__("REF_MO", m["REF_MO"].replace(4, 3)),
+            "outside",
+        ),
+        (
+            lambda f, m: m.__setitem__("NEWID", m["NEWID"].replace(102, 999)),
+            "not in",
+        ),
+        (
+            lambda f, m: f.__setitem__("NEWID", [101, 101, 103]),
+            "NEWID repeats",
+        ),
+        (
+            lambda f, m: f.__setitem__("ce_quarter", [3, 3, 2]),
+            "one collection",
+        ),
+        (
+            lambda f, m: m.__setitem__(
+                "COST", m["COST"].replace(-300.0, np.inf)
+            ),
+            "finite",
+        ),
+    ],
+)
+def test_home_equity_rejects_malformed_input(tmp_path, edit, message):
+    fmli, mtbi = _mortgage_fixture()
+    edit(fmli, mtbi)
+    with pytest.raises(ValueError, match=message):
+        read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
+
+
+def test_home_equity_needs_its_source():
+    fmli, _ = _mortgage_fixture()
+    with pytest.raises(ValueError, match="attrs"):
+        read_home_equity(fmli)
+
+
+@pytest.mark.parametrize(
+    ("year", "quarter"), [(2014, 2), (2019, 1), (2025, 1)]
+)
+def test_home_equity_reconciles_on_cached_quarters(year, quarter):
+    try:
+        fmli = ce_threshold.load_ce_quarter(
+            year,
+            quarter,
+            cache_dir=ce_threshold._default_cache_dir(),
+            allow_download=False,
+        )
+    except FileNotFoundError:
+        pytest.skip("CE bundle not cached")
+    amounts, check = read_home_equity(fmli)
+    for name, summary in check["summaries"].items():
+        assert summary["largest_unit_gap_dollars"] <= MTBI_TOLERANCE
+        assert summary["records_against_sign"] == 0
+        pq, cq = HOME_EQUITY_COLUMNS[name]
+        assert (amounts[[pq, cq]] >= 0).all().all()
+        assert (amounts[pq] + amounts[cq] > 0).any()
+    member = Path(fmli.attrs["source"]["member"]).name
+    mtbi = ce_threshold._read_bundle_member(
+        Path(fmli.attrs["source"]["bundle_path"]), mtbi_member(member)
+    )
+    ucc = pd.to_numeric(mtbi["UCC"], errors="coerce")
+    for name, sign in (
+        ("home_equity_principal", -1),
+        ("home_equity_interest", 1),
+    ):
+        rows = mtbi[ucc.isin(ce_bls_shares.HOME_EQUITY_UCCS[name])]
+        pq, cq = HOME_EQUITY_COLUMNS[name]
+        assert (amounts[pq] + amounts[cq]).sum() == pytest.approx(
+            sign * rows["COST"].sum(), abs=1e-6
+        )
 
 
 def committed_receipt() -> dict:
@@ -1030,10 +1375,50 @@ def test_receipt_definition_runs_hold_none_of_the_removed_amounts(run):
                 "other_lodging",
                 "rent_as_pay",
                 "vacation_home_principal",
+                "home_equity_principal",
+                "home_equity_interest",
                 "meals_as_pay",
                 "vacation_utilities",
             ):
                 assert pieces[piece] == 0.0
+
+
+def test_receipt_broad_runs_hold_home_equity():
+    """The runs with the replication's definitions keep home-equity
+    principal and interest, which the definition runs remove."""
+    receipt = committed_receipt()
+    for run in ("package", "fcsuti"):
+        for record in receipt["runs"][run]["years"].values():
+            pieces = record["with_in_kind"]["band_pieces"]
+            assert pieces["pooled"]["home_equity_principal"] > 0
+            assert pieces["pooled"]["home_equity_interest"] > 0
+            # Within the cent the MTBI and FMLI rounding can leave.
+            for group in pieces.values():
+                assert group["home_equity_principal"] <= (
+                    group["owned_home_principal"] + 0.01
+                )
+                assert group["home_equity_interest"] <= (
+                    group["owned_home"] + 0.01
+                )
+
+
+def test_receipt_definition_check_covers_home_equity():
+    """Every window's MTBI records reproduce EMRTPNO and MRTINT for every
+    unit, no principal record carries a positive cost, and shelter falls by
+    exactly the removed amounts, home equity included."""
+    for record in committed_receipt()["definition_check"].values():
+        assert record["largest_unit_error_dollars"]["shelter"] <= 1e-6
+        check = record["mtbi_home_equity"]
+        assert check["quarters"] == 20
+        assert check["tolerance_dollars"] == MTBI_TOLERANCE
+        for name, summary in check["summaries"].items():
+            assert summary["largest_unit_gap_dollars"] <= MTBI_TOLERANCE
+            assert summary["records_against_sign"] == 0
+            assert summary["records"] > 0
+            assert record["units_with_amount_removed"][name] > 0
+            assert record["units_with_negative_amount"][name] == 0
+        assert check["summaries"]["home_equity_principal"]["mtbi_sign"] == -1
+        assert check["summaries"]["home_equity_interest"]["mtbi_sign"] == 1
 
 
 def test_receipt_definition_check_covers_utilities():
