@@ -59,22 +59,23 @@ export default function PaperPage() {
         </h1>
         <p className="max-w-3xl text-base leading-7 text-muted-foreground">
           We reconstruct national Supplemental Poverty Measure thresholds from
-          public Consumer Expenditure microdata. Without the home internet
-          spending and five in-kind benefits that BLS counts, our thresholds
-          land within 2.8 percent of BLS's published ones for all three
-          housing tenures in every year from 2019 through 2025, and within 2
-          percent for 18 of those 21. With home internet and the benefits
-          added, ours exceed BLS's by 2.18 to 7.07 percent, and by 0.75 to
-          3.63 percent under Garner and Munoz's restrictions on shelter,
-          utilities and food. We also compare four rules for projecting
-          thresholds. Over 2020 to 2025, adjusting the last published
-          threshold by CPI-U gives a mean absolute error across tenures of
-          2.29 percent, against 0.51 percent for replicated consumption growth.
-          A 2025 nowcast that we committed to before BLS published had a mean
-          absolute error of 1.17 percent, against 2.58 percent for CPI-U
-          adjustment. It missed most for renters, whose threshold it
-          understated by 2.27 percent. We rendered the manuscript below from
-          commit {PAPER_REVISION}.
+          public Consumer Expenditure microdata, first without the home
+          internet spending and five in-kind benefits that BLS counts. These
+          thresholds land within 2.8 percent of BLS's published ones for all
+          three housing tenures in every year from 2019 through 2025, and
+          within 2 percent in 18 of the 21 comparisons. When we add home
+          internet and the benefits, ours exceed BLS's by 2.18 to 7.07
+          percent, and by 0.75 to 3.63 percent under Garner and Munoz's
+          restrictions on shelter, utilities and food. We also compare four
+          rules for projecting thresholds. Over 2020 to 2025, when we adjust
+          the last published threshold by CPI-U, we obtain a mean absolute
+          error of 2.29 percent across tenures, against 0.51 percent with
+          replicated consumption growth. Our 2025 nowcast, an equal blend of
+          replicated growth and composite-price growth that we committed to
+          before BLS published, had a mean absolute error of 1.17 percent,
+          against 2.58 percent for CPI-U adjustment. It missed most for
+          renters, whose threshold it understated by 2.27 percent. We rendered
+          the manuscript below from commit {PAPER_REVISION}.
         </p>
         <p
           data-testid="paper-revision-pill"
