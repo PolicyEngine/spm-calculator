@@ -240,8 +240,9 @@ def test_loader_reproduces_and_classifies_the_hand_bundle(tmp_path):
     records, check = load_detailed_items(fmli)
     assert check["largest_unit_gap_dollars"]["SHELT"] == 0.0
     assert all(link["unlinked"] == 0 for link in check["links"].values())
-    by_record = records.set_index(["NEWID", "UCC"])
-    assert by_record.loc[(1, 830203), "amount"] == 90.0  # an outlay
+    # Principal is stored as a negative cost; the loader records an outlay.
+    principal = (records["NEWID"] == 1) & (records["UCC"] == 830203)
+    assert records.loc[principal, "amount"].tolist() == [90.0]
     classes = records.groupby("NEWID")["expn_class"].apply(set)
     assert CLASS["former_home"] in classes[1]
     assert CLASS["vacation"] in classes[1]
