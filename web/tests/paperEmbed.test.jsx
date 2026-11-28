@@ -72,10 +72,21 @@ describe("paper wrapper page", () => {
       "0.51 percent",
       "1.17 percent",
       "2.58 percent",
+      "2.27 percent",
+      "2.18 to 7.07 percent",
+      "0.75 to 3.63 percent",
       "2019 through 2025",
       PAPER_REVISION,
     ])
       expect(lead).toHaveTextContent(claim);
+  });
+
+  it("states the nowcast's figures as mean absolute errors, not bounds", () => {
+    render(<PaperPage />);
+    const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
+    expect(lead).toHaveTextContent("mean absolute error of 1.17 percent");
+    expect(lead).not.toHaveTextContent("within 1.17");
+    expect(lead).not.toHaveTextContent(/every tenure and year[^.]*within 2\.8/i);
   });
 
   it("offers the four actions, each at its expected destination", () => {
