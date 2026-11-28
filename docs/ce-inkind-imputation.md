@@ -302,6 +302,17 @@ without mortgages by 1.25%.
 18. Each unit's home internet cost equals the sum of its MTBI records for
     UCC 690114, and internet's CPI weight equals its spending share among
     units with children.
+19. Each quarter's MTBI records reproduce every FMLI summary the item-level
+    rules touch, for every unit; with every rule off, each rebuilt summary
+    pair sums to FMLI's exactly.
+20. Each MTBI record takes at most one removal reason, and each unit's kept
+    and removed dollars sum to its FMLI total for every summary; telephone
+    service and clothing never change.
+21. After the main run's rules, applying BLS's written definitions changes
+    nothing.
+22. The member-file sample with FMLI counts, codes 5 and 6 out and code 3 as
+    an owner with a mortgage reproduces the replication's out-of-pocket run
+    exactly, and its adults and children sum to each unit's size.
 
 `tests/test_ce_bls_shares.py` checks invariants 8–11, with Hypothesis property
 tests on synthetic data and direct checks on BLS's workbook, and fails when the
@@ -330,6 +341,12 @@ property tests and fixtures on synthetic data, and checks invariant 3 with
 home internet included in a Hypothesis property test. It ties unit costs to the
 MTBI records in 2017Q2, 2019Q1 and 2024Q3 when those CE bundles are cached,
 and checks that replicates add home internet as the full-sample run does.
+
+`tests/test_ce_detailed_items.py` and `tests/test_ce_bls_sample.py` check
+invariants 19–22 with Hypothesis property tests and fixtures on synthetic
+records. On every real CE quarter, the item build stops unless its records
+reproduce FMLI, and the comparison script stops unless each unit's shelter,
+utilities and food fall by exactly the dollars its records lose.
 
 `tests/test_ce_replicates.py` checks invariants 12–15 with Hypothesis
 property tests on synthetic data and invariant 16 on a fixture. It holds each
@@ -869,6 +886,129 @@ The same terms with Other separate:
 | Telephone | −0.07 to +0.26 | −0.07 to +0.27 | −0.08 to +0.32 |
 | Other (0.2 × FCSUti) | +0.20 to +0.35 | +0.20 to +0.35 | +0.24 to +0.42 |
 
+### Food, shelter and utilities from detailed records
+
+The written-definition runs subtract FMLI summaries. The item-level runs,
+`fcsuti_bls_method` (the main run, with BLS's FCSUti index) and
+`package_bls_method` (with the package CPI), rebuild food, shelter and
+utilities from each unit's MTBI expenditure records
+(`spm_calculator/ce_detailed_items.py`) and estimate on a sample built from
+the member file (`spm_calculator/ce_bls_sample.py`).
+
+**Reproduction first.** Before any rule runs, each quarter's MTBI records must
+reproduce every FMLI summary the rules touch (food at home and away, meals
+and rent as pay, mortgage interest, property taxes, maintenance, rent, other
+lodging, both principal summaries, each utility and the vacation utility
+memos, and their composites) for every unit within half a cent. The UCC sets
+follow the [CE PUMD dictionary](https://www.bls.gov/cex/pumd/ce-pumd-interview-diary-dictionary.xlsx)'s
+formulas as the files implement them, in three vintages: from 2023Q2, food
+away from home adds UCCs 190905 and 790400 and drops 190901, 790410 and
+790430, and other lodging drops 220212, 240313 and 240323 and adds 320626;
+from 2024Q2, `GROCER` (790210 + 190904) replaces `FOOD`, maintenance adds
+230143, rent adds 230144, and water and public services add 270906 and
+270907. Every unit in all 44 quarters from 2014Q2 to 2025Q1 reproduces, and
+a quarter outside that span stops the run, since its sets are unchecked.
+
+**Property codes.** Each MTBI record names its expenditure section, and the
+section's EXPN file says which property the outlay was for: the rent
+section's sample-unit flag (`SAMP_UN`), the utility section's property
+(`WHATPROP`), the owned-property sections' property codes (`OWNY*`: current
+home, former home, vacation home, land, business property), and the repair
+and insurance sections' property numbers, which take the code of the owned
+property they name. Every record in these sections links to its EXPN row in
+every quarter. We read the codes for the current home as the current
+residence; that mapping is our reading of the primary-residence restriction.
+
+**Rules.** Each record takes at most one reason to leave out, in this order:
+
+| Rule | Records | Basis |
+|---|---|---|
+| Meals and rent as pay | UCCs 800700 and 800710 | [Garner and Munoz (2021)](https://www.bls.gov/pir/spm/garner_spm_choices_03_15_21.pdf) |
+| Other lodging | Trip lodging and school housing, UCCs 210210 and 210310 | Garner and Munoz (2021): primary residence only |
+| Vacation homes | The rest of `OTHLOD`, vacation principal, owned and rented vacation utilities (UCC suffixes 3 and 4, 250913 and 250914 included), and records coded as a vacation home | Garner and Munoz (2021), footnote 1; Garner's 2019 and 2020 Brookings slides |
+| Home equity | UCCs 220313, 880110, 830203 and 880120 | Garner's 2019 and 2020 Brookings slides |
+| Cross-tenure | Owners' rent UCCs and renter utilities (suffix 1); renters' owned-home UCCs, owned-home principal and owned-home utilities (suffix 2) | Our reading |
+| Former home | Records coded as a home the unit left in the reference period | Our reading |
+| Other property | Another rented unit, a property neither owned nor rented, land or business property | Our reading |
+
+A record coded as the current home keeps its outlay against the vacation,
+cross-tenure, former-home and other-property rules, never against the first
+two or home equity. Property codes enter the vacation, former-home and
+other-property rules for shelter and utility records only; we assume any other
+record keeps its outlay whatever property it names. Cross-tenure rules key on
+`CUTENURE` and never apply to rent-free units (code 5). We assume utilities a
+rent-free unit reports for a rented vacation property or a property neither owned nor rented belong to its
+own home. Every tenure keeps the 2024Q2 housing-section items that carry no
+property code (UCCs 230143, 230144, 270906 and 270907), our assumption; the
+receipt reports their dollars.
+
+**Renters' utilities.** Garner and Munoz (2021) count renters' utilities for
+every property except rented vacation homes. The main run applies the
+current-residence rule to renters' utilities as to owners'
+(`renter_utilities="current_only"`), our reading of the sample-unit rule;
+`renter_utilities="garner2021"` keeps Garner and Munoz's reading, and the
+receipt reports its effect.
+
+**Food at home.** BLS's [SPM methods page](https://www.bls.gov/pir/spmhome.htm)
+describes food at home for its 2024 thresholds as 80% of UCC 790210, total
+grocery-store purchases. The main run applies that to 2024Q2 and later files
+and adds UCC 190904, food prepared by the unit on trips, in full; adding
+190904 and keeping FMLI's food at home on earlier files are our assumptions.
+FMLI's 2023Q2–2024Q1 files already set UCC 790240 to 80% of 790210 for every
+unit; before 2023Q2, 790240 holds the usual weekly food-at-home answer. The
+`food_all_quarters` variant applies 80% of 790210 in every quarter.
+
+**Sample.** We assume member roles define the unit: reference persons,
+spouses and unmarried partners count as adults at any age, every other member
+under 18 counts as a child, and a member with no age counts as an adult, as
+FMLI's `PERSLT18` counts them. We assume the estimation sample includes
+rent-free units, as owners without mortgages for the tenure means, the group
+Census's SPM tables publish them with ("Owner/no mortgage/rent free";
+[*Poverty in the United States: 2025*](https://www.census.gov/library/publications/2026/demo/p60-290.html),
+Table 4). Student housing stays out, as Schild (2023, "Decoding the Surge in
+the 2022 SPM Threshold") documents for BLS's thresholds, and so does code 3,
+which no unit with children reports in 2014Q2–2025Q1. With FMLI counts,
+codes 5 and 6 out and code 3 as an owner with a mortgage, the sample builder
+reproduces the replication's sample exactly.
+
+**Checks.** The build writes each kept total to the summary's this-quarter
+column, so with every rule off each pair sums to FMLI's exactly. Rules that
+empty a summary zero it, so `apply_bls_paper_definition` changes nothing
+after the main run's rules. For each window, with the main run's sample held
+fixed, each unit's shelter, utilities and food must fall by exactly the
+dollars its records lose (food also moves by the food-at-home rule), its home
+internet must not move, and its home-equity records alone must equal what
+`read_home_equity` reads. The written-definition stage of the item-level path
+differs from `fcsuti_bls_definition` only by UCCs 250913 and 250914, which
+FMLI's vacation utility memos leave out.
+
+Each threshold's gap to BLS in percent, at the three stages, with BLS's FCSUti
+index:
+
+[receipt: gap_bls_method_fcsuti]
+
+With the package CPI:
+
+[receipt: gap_bls_method_package]
+
+Each of the main run's choices against the alternative, in percent of the
+threshold with home internet and in-kind benefits, renter / owner with
+mortgage / owner without mortgage, ranked by mean absolute effect. Turning a
+rule off lets its records fall to the next rule that matches, so each row
+measures what that rule alone removes, and the rows need not add to the
+cumulative path:
+
+[receipt: item_level_effects]
+
+One fixed path from the replication's own definitions to the main run, each
+stage's effect on the one before, in the same units:
+
+[receipt: item_level_cumulative]
+
+The uncertainty receipt holds replicate standard errors for both item-level
+runs; each unit's kept and removed amounts and its member roles stay fixed
+across replicates.
+
 ### Imputed amounts and threshold growth
 
 In-band amounts, 2022 to 2025:
@@ -1126,6 +1266,10 @@ implicates' spread supplies 45–55% of each rise's variance.
 
 ## Limitations
 
+- The item-level runs read our mapping of CE expenditure-file property codes
+  to the current residence, and the rental-assistance imputation's paid rent
+  still includes rent for units other than the sample unit, which those runs
+  remove from shelter.
 - BLS has not published its imputation code. Our models follow its
   methods page, and their covariates differ from the set Garner and Gudrais
   (2018) list for BLS's earlier models.
@@ -1313,6 +1457,15 @@ At schema version 1, `rank_shift_points` sits directly under each tenure.
 Replicate receipts at schema versions 1 and 2 name the full-sample check
 against the replication receipt
 `checks.full_sample.out_of_pocket_matches_replication_receipt`.
+
+The components receipt's `fcsuti_bls_method` and `package_bls_method` runs
+hold full year records, with `band_item_pieces` beside `band_pieces`. Its
+`item_level` entry holds each window's item-level checks
+(`definition_check`), each leave-one-out variant's thresholds at the three
+stages and the main run's effect over it (`leave_one_out`, ranked in
+`leave_one_out_ranking`), the cumulative path (`cumulative`), and the
+written-definition-plus-home-equity stage's difference from
+`fcsuti_bls_definition`.
 
 ## Forecast windows: a proposed design
 

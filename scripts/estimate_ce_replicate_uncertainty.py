@@ -6,7 +6,11 @@ weights, for every target year
 from 2019 to 2025, with the package's composite CPI and with BLS's
 published FCSUti index (``spm_calculator.ce_replicates``), each with the
 replication's own definitions and with BLS's written definitions
-(``spm_calculator.ce_bls_shares.apply_bls_paper_definition``), as in
+(``spm_calculator.ce_bls_shares.apply_bls_paper_definition``), and, for
+the two item-level runs (``fcsuti_bls_method`` and ``package_bls_method``),
+with food, shelter and utilities rebuilt from MTBI records on the
+member-file sample with rent-free units (``spm_calculator.ce_detailed_items``
+and ``spm_calculator.ce_bls_sample``), as in
 ``scripts/compare_ce_inkind_bls_shares.py``. Each implicate's imputed
 amounts stay as the full-sample imputation drew them. The receipt reports
 standard errors for:
@@ -45,7 +49,13 @@ import pandas as pd
 import scipy
 from scipy import stats
 
+from scripts.compare_ce_inkind_bls_shares import ITEM_RUNS
 from scripts.replicate_ce_inkind import IN_KIND_COLUMNS, KEEP
+from spm_calculator.ce_bls_sample import (
+    ROLE_COLUMNS,
+    bls_sample_normalizer,
+    load_member_roles,
+)
 from spm_calculator.ce_bls_shares import (
     DEFINITION_COLUMNS,
     HOME_EQUITY_INPUTS,
@@ -54,6 +64,12 @@ from spm_calculator.ce_bls_shares import (
     read_home_equity,
 )
 from spm_calculator.ce_decomposition import BLS_FCSUTI_INDEX
+from spm_calculator.ce_detailed_items import (
+    ITEM_FRAME_COLUMNS,
+    build_detailed_items,
+    load_detailed_items,
+    window_records,
+)
 from spm_calculator.ce_inkind import (
     InKindConfig,
     ce_unit_covariates,
@@ -116,6 +132,11 @@ RUNS = {
 #: The runs with the replication's own definitions, which the replication
 #: receipt also holds.
 BROAD_RUNS = tuple(run for run, (_, written) in RUNS.items() if not written)
+#: The item-level runs, scripts/compare_ce_inkind_bls_shares.py's
+#: ``ITEM_RUNS``: run name -> (deflator, item-level rules, sample policy).
+#: Each builds its window once and selects each replicate's sample with
+#: :func:`spm_calculator.ce_bls_sample.bls_sample_normalizer`.
+ITEM_LEVEL_RUNS = ITEM_RUNS
 #: Largest relative gap from the replication receipt's thresholds.
 REPLICATION_TOLERANCE = 1e-12
 #: Largest relative gap from the components receipt's band amounts.
@@ -127,12 +148,15 @@ CODE_PATHS = (
     "spm_calculator/ce_inkind_stage.py",
     "spm_calculator/ce_internet.py",
     "spm_calculator/ce_bls_shares.py",
+    "spm_calculator/ce_detailed_items.py",
+    "spm_calculator/ce_bls_sample.py",
     "spm_calculator/ce_decomposition.py",
     "spm_calculator/cps_asec.py",
     "spm_calculator/fcsuti_cpi.py",
     "spm_calculator/equivalence_scale.py",
     "spm_calculator/published_thresholds.py",
     "scripts/replicate_ce_inkind.py",
+    "scripts/compare_ce_inkind_bls_shares.py",
     "scripts/estimate_ce_replicate_uncertainty.py",
 )
 METHOD = {
@@ -167,6 +191,13 @@ METHOD = {
         "principal and utilities, and home-equity principal and interest "
         "(MTBI UCCs 830203, 880120, 220313 and 880110)"
     ),
+    "item_level": (
+        "the fcsuti_bls_method and package_bls_method runs rebuild each "
+        "unit's food, shelter and utilities from its MTBI records and count "
+        "its adults and children from the member file once, before any "
+        "replicate runs; each replicate then selects the sample with rent-"
+        "free units, as the full-sample run does"
+    ),
     "replicated": [
         "the sample: records whose replicate weight is zero drop out",
         "the package deflator's CPI component weights, which come from CE spending",
@@ -186,6 +217,7 @@ LIMITATIONS = [
     "The FCSUti-index run deflates every component by BLS's published index, so its price factors do not vary across replicates",
     "Each unit's home internet cost (CE UCC 690114) stays fixed across replicates, and its CPI weight follows each replicate's spending, as the other components' weights do",
     "In the written-definition runs, each unit's removed amounts, home-equity principal and interest from its MTBI records among them, stay fixed across replicates",
+    "In the item-level runs, each unit's kept and removed MTBI amounts and its member-file adults and children stay fixed across replicates",
     "Garner (2010, BLS Working Paper 436) computed the standard errors of BLS's 2006-2008 experimental thresholds by balanced repeated replication with the CE's 44 replicate weights; BLS's methods page and threshold workbooks do not say how its current replicates treat the percentile band or the imputed benefits",
 ]
 
@@ -516,6 +548,8 @@ def main() -> None:
     # Columns only the written-definition windows read, which the
     # imputation and the other windows never see.
     definition_inputs = {}
+    # The item-level runs' records and inputs, also kept apart.
+    item_records, item_inputs = {}, {}
     weight_sum_gap = 0.0
     for quarter in quarters:
         frame = load_ce_quarter(
@@ -555,6 +589,22 @@ def main() -> None:
             [frame[extra].copy(), read_home_equity(frame)[0]], axis=1
         )
         definition_inputs[quarter].attrs = {}
+        item_records[quarter], _ = load_detailed_items(frame)
+        taken = set(columns) | set(definition_inputs[quarter].columns)
+        item_inputs[quarter] = pd.concat(
+            [
+                frame[
+                    [
+                        c
+                        for c in ITEM_FRAME_COLUMNS
+                        if c in frame and c not in taken
+                    ]
+                ].copy(),
+                load_member_roles(frame)[0],
+            ],
+            axis=1,
+        )
+        item_inputs[quarter].attrs = {}
         weights[quarter] = matrix
     records = sum(len(m) for m in weights.values())
     print(f"Loaded {len(raw)} CE quarters, {records} records", flush=True)
@@ -572,6 +622,26 @@ def main() -> None:
     print(f"Imputed in {time.time() - started:.0f}s", flush=True)
 
     keep_written = KEEP | set(DEFINITION_COLUMNS) | set(HOME_EQUITY_INPUTS)
+    keep_items = keep_written | set(ITEM_FRAME_COLUMNS) | set(ROLE_COLUMNS)
+
+    def item_window(target: int, steps) -> tuple[pd.DataFrame, np.ndarray]:
+        """The item-level build of a window, rows in the weights' order."""
+        window_quarters = bls_quarter_window(target)
+        frame = pd.concat(
+            [
+                pd.concat(
+                    [raw[q], definition_inputs[q], item_inputs[q]], axis=1
+                )
+                for q in window_quarters
+            ],
+            ignore_index=True,
+        )
+        built = build_detailed_items(
+            frame[[c for c in frame.columns if c in keep_items]],
+            window_records(item_records, window_quarters),
+            steps,
+        )
+        return built, np.vstack([weights[q] for q in window_quarters])
 
     def window(target: int, written: bool) -> tuple[pd.DataFrame, np.ndarray]:
         window_quarters = bls_quarter_window(target)
@@ -598,15 +668,29 @@ def main() -> None:
     runs = {}
     # Checks of the runs with the replication's definitions, then of the
     # written-definition runs.
-    identity_gap = {False: 0.0, True: 0.0}
-    full_sample = {
-        written: {"thresholds": 0.0, "amounts": 0.0}
-        for written in (False, True)
+    kinds = ("broad", "written", "item_level")
+    identity_gap = {kind: 0.0 for kind in kinds}
+    full_sample = {kind: {"thresholds": 0.0, "amounts": 0.0} for kind in kinds}
+    plan = {
+        **{
+            run: (deflator, "written" if written else "broad", None, None)
+            for run, (deflator, written) in RUNS.items()
+        },
+        **{
+            run: (deflator, "item_level", steps, policy)
+            for run, (deflator, steps, policy) in ITEM_LEVEL_RUNS.items()
+        },
     }
-    for run, (deflator, written) in RUNS.items():
+    for run, (deflator, kind, steps, policy) in plan.items():
+        written = kind != "broad"
         estimates = {}
         for target in targets:
-            frame, matrix = window(target, written)
+            if kind == "item_level":
+                frame, matrix = item_window(target, steps)
+                options = {"normalize": bls_sample_normalizer(policy)}
+            else:
+                frame, matrix = window(target, written)
+                options = {"youth_policy": "exclude_unresolved"}
             tables = [
                 imputation.for_target(m, target)
                 for m in range(config.implicates)
@@ -617,11 +701,11 @@ def main() -> None:
                 tables,
                 weights=matrix,
                 replicates=replicate_numbers,
-                youth_policy="exclude_unresolved",
                 cpi_series=deflators[deflator],
+                **options,
             )
-            identity_gap[written] = max(
-                identity_gap[written], estimates[target].identity_gap
+            identity_gap[kind] = max(
+                identity_gap[kind], estimates[target].identity_gap
             )
             recorded = components["runs"][run]["years"][str(target)]
             if written:
@@ -639,7 +723,7 @@ def main() -> None:
                     expected = expected["fcsuti_deflated"]
             if estimates[target].without[0] != expected["without_in_kind"]:
                 raise RuntimeError(f"{run} {target}: out-of-pocket run moved")
-            checked = full_sample[written]
+            checked = full_sample[kind]
             for m in range(config.implicates):
                 ours = estimates[target].with_stage[m][0]
                 reference = expected["with_in_kind_by_implicate"][m]
@@ -715,7 +799,7 @@ def main() -> None:
         check=True,
     ).stdout.strip()
     receipt = {
-        "schema_version": 4,
+        "schema_version": 5,
         "classification": "current_retrospective_research",
         "generated_by": "scripts/estimate_ce_replicate_uncertainty.py",
         "generated_on": datetime.now(timezone.utc).date().isoformat(),
@@ -764,25 +848,47 @@ def main() -> None:
             ),
             "full_sample": {
                 "with_home_internet_matches_replication_receipt": True,
-                "with_in_kind_largest_relative_gap": full_sample[False][
+                "with_in_kind_largest_relative_gap": full_sample["broad"][
                     "thresholds"
                 ],
                 "with_in_kind_tolerance": REPLICATION_TOLERANCE,
-                "amounts_largest_relative_gap": full_sample[False]["amounts"],
+                "amounts_largest_relative_gap": full_sample["broad"][
+                    "amounts"
+                ],
                 "amounts_tolerance": AMOUNT_TOLERANCE,
             },
-            "threshold_identity_largest_relative_gap": identity_gap[False],
+            "threshold_identity_largest_relative_gap": identity_gap["broad"],
             "threshold_identity_tolerance": IDENTITY_TOLERANCE,
             "bls_definition_runs": {
                 "runs": [run for run in RUNS if run not in BROAD_RUNS],
                 "with_home_internet_matches_components_receipt": True,
-                "with_in_kind_largest_relative_gap": full_sample[True][
+                "with_in_kind_largest_relative_gap": full_sample["written"][
                     "thresholds"
                 ],
                 "with_in_kind_tolerance": REPLICATION_TOLERANCE,
-                "amounts_largest_relative_gap": full_sample[True]["amounts"],
+                "amounts_largest_relative_gap": full_sample["written"][
+                    "amounts"
+                ],
                 "amounts_tolerance": AMOUNT_TOLERANCE,
-                "threshold_identity_largest_relative_gap": identity_gap[True],
+                "threshold_identity_largest_relative_gap": identity_gap[
+                    "written"
+                ],
+                "threshold_identity_tolerance": IDENTITY_TOLERANCE,
+            },
+            "item_level_runs": {
+                "runs": list(ITEM_LEVEL_RUNS),
+                "with_home_internet_matches_components_receipt": True,
+                "with_in_kind_largest_relative_gap": full_sample["item_level"][
+                    "thresholds"
+                ],
+                "with_in_kind_tolerance": REPLICATION_TOLERANCE,
+                "amounts_largest_relative_gap": full_sample["item_level"][
+                    "amounts"
+                ],
+                "amounts_tolerance": AMOUNT_TOLERANCE,
+                "threshold_identity_largest_relative_gap": identity_gap[
+                    "item_level"
+                ],
                 "threshold_identity_tolerance": IDENTITY_TOLERANCE,
             },
         },
