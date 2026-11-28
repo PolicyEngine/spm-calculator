@@ -871,6 +871,9 @@ def tag_records(
         & ~rented_vacation
     )
     open_ = ~shield & ~exempt
+    # Property codes speak to shelter and utility outlays only.
+    property_item = np.isin(leaf, SHELTER_LEAVES + UTILITY_LEAVES)
+    by_code = steps.current_residence & property_item
     vacation_ucc = (
         np.isin(leaf, ("OTHLOD", "MRTPRNO"))
         & ~np.isin(ucc, OTHER_LODGING_UCCS)
@@ -891,17 +894,11 @@ def tag_records(
         steps.other_lodging & np.isin(ucc, OTHER_LODGING_UCCS),
         steps.vacation
         & open_
-        & (
-            vacation_ucc
-            | (steps.current_residence & (home == _HOME["vacation"]))
-        ),
+        & (vacation_ucc | (by_code & (home == _HOME["vacation"]))),
         steps.home_equity & np.isin(ucc, HOME_EQUITY_ALL),
         steps.cross_tenure & open_ & cross & ~no_code,
-        steps.current_residence
-        & steps.former_home
-        & open_
-        & (home == _HOME["former_home"]),
-        steps.current_residence
+        by_code & steps.former_home & open_ & (home == _HOME["former_home"]),
+        by_code
         & steps.other_property
         & open_
         & (home == _HOME["other_property"]),
