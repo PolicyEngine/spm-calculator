@@ -72,10 +72,48 @@ describe("paper wrapper page", () => {
       "0.51 percent",
       "1.17 percent",
       "2.58 percent",
+      "2.27 percent",
+      "2.18 to 7.07 percent",
+      "0.75 to 3.63 percent",
       "2019 through 2025",
       PAPER_REVISION,
     ])
       expect(lead).toHaveTextContent(claim);
+  });
+
+  it("states the nowcast's figures as mean absolute errors, not bounds", () => {
+    render(<PaperPage />);
+    const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
+    expect(lead).toHaveTextContent(
+      /mean absolute error of 1\.17 percent, against 2\.58 percent for CPI-U adjustment/,
+    );
+    expect(lead).not.toHaveTextContent("within 1.17");
+    expect(lead).not.toHaveTextContent("within 2.58");
+    expect(lead).not.toHaveTextContent(/every tenure and year[^.]*within 2\.8/i);
+  });
+
+  it("ties the 2.8 percent bound to the run without home internet or benefits", () => {
+    render(<PaperPage />);
+    const text = screen
+      .getByRole("heading", { level: 1 })
+      .nextElementSibling.textContent.replace(/\s+/g, " ");
+    expect(text).toMatch(
+      /first without the home internet spending and five in-kind benefits that BLS counts\. These thresholds land within 2\.8 percent/,
+    );
+    expect(text).toMatch(
+      /When we add home internet and the benefits, ours exceed BLS's by 2\.18 to 7\.07 percent/,
+    );
+  });
+
+  it("describes the CPI-U comparison as retrospective, from the revised threshold", () => {
+    render(<PaperPage />);
+    const text = screen
+      .getByRole("heading", { level: 1 })
+      .nextElementSibling.textContent.replace(/\s+/g, " ");
+    expect(text).toMatch(
+      /In a retrospective comparison over 2020 to 2025, when we adjust the prior year's revised published threshold by CPI-U/,
+    );
+    expect(text).not.toContain("last published threshold");
   });
 
   it("offers the four actions, each at its expected destination", () => {
