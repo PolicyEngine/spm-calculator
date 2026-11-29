@@ -350,7 +350,7 @@ unit's shelter, utilities and food fall by exactly the dollars its records
 lose, the item-level path with every rule off reproduces the `fcsuti` run,
 and its written-definition-plus-home-equity stage differs from
 `fcsuti_bls_definition` only by each owner's UCC 250913 and each unit's UCC
-250914 utilities.
+250914 utilities and by sub-cent reproduction residuals.
 
 `tests/test_ce_replicates.py` checks invariants 12–15 with Hypothesis
 property tests on synthetic data and invariant 16 on a fixture. It holds each
@@ -1019,9 +1019,14 @@ unless:
   billion;
 - the path's written-definition-plus-home-equity stage matches
   `fcsuti_bls_definition` unit by unit, except that each unit's utilities
-  differ by exactly its UCC 250913 records if it owns its home and its UCC
-  250914 records whatever its tenure: the vacation fuels FMLI's vacation
-  utility memos leave out. The receipt records both gaps
+  differ by its UCC 250913 records if it owns its home and its UCC 250914
+  records whatever its tenure: the vacation fuels FMLI's vacation utility
+  memos leave out. Each component may also differ by the residuals the item
+  build keeps, each summary's FMLI total less its records, at most half a
+  cent a quarter: `fcsuti_bls_definition` removes RNTAPY, OTHLOD, MRTPRNO,
+  FDMAP, UTILOWN and UTILRNT in full, while the item rules remove only their
+  records. Each unit's bound scales those half cents like its threshold, and
+  home internet must match exactly. The receipt records both gaps
   (`written_stage_check`) and the thresholds' difference
   (`home_equity_stage_less_fcsuti_bls_definition_percent`).
 
@@ -1051,6 +1056,23 @@ current-residence stage switches them to the current residence only, so
 their owned-home and owned-vacation utilities leave there:
 
 [receipt: item_level_cumulative]
+
+Standard errors of the written-definition run's thresholds
+(`fcsuti_bls_definition`) in dollars, with home internet / with home internet
+and benefits / BLS's published standard error:
+
+[receipt: levels_bls_definition]
+
+The written-definition run's gap to BLS in percent with home internet and
+benefits, with its standard error in parentheses, which treats BLS's
+threshold as fixed:
+
+[receipt: gaps_bls_definition]
+
+2022–2025 growth of both written-definition runs, with standard errors in
+parentheses:
+
+[receipt: growth_bls_definition]
 
 Standard errors of the main run's thresholds in dollars, with home internet /
 with home internet and benefits / BLS's published standard error:
@@ -1530,8 +1552,9 @@ path with every rule off against the `fcsuti` run (`all_rules_off_check`),
 and the written-definition-plus-home-equity stage against
 `fcsuti_bls_definition`, unit by unit (`written_stage_check`) and in the
 thresholds (`home_equity_stage_less_fcsuti_bls_definition_percent`). The
-uncertainty receipt's `checks.item_level_runs` records the same every-rule-off
-check on each full sample.
+uncertainty receipt's `checks.item_level_runs` records an every-rule-off
+check of its own on each full sample: replicate 0's out-of-pocket thresholds
+with home internet against the `fcsuti` run's.
 
 ## Forecast windows: a proposed design
 

@@ -36,8 +36,9 @@ The item-level path with every rule off, on the package's sample, must
 reproduce the ``fcsuti`` run at every stage, and its
 written-definition-plus-home-equity stage must match the
 ``fcsuti_bls_definition`` run unit by unit, apart from each unit's
-utilities, which differ by exactly UCC 250913 for owners and UCC 250914
-for every unit. Otherwise the script stops. It makes no network requests, and its receipt
+utilities, which differ by UCC 250913 for owners and UCC 250914 for every
+unit, and the sub-cent residuals of the summaries that run removes in full.
+Otherwise the script stops. It makes no network requests, and its receipt
 holds band means and counts, no CE or CPS records.
 
 ``scripts/render_ce_inkind_bls_tables.py`` prints the docs tables from the
@@ -110,6 +111,7 @@ from spm_calculator.ce_detailed_items import (
     ITEM_FRAME_COLUMNS,
     RENTER_UTILITIES,
     RENTER_UTILITY_RULES,
+    REPRODUCTION_TOLERANCE,
     ItemSteps,
     band_item_pieces,
     build_detailed_items,
@@ -173,6 +175,14 @@ REPLICATION_TOLERANCE = 1e-12
 ALL_OFF_TOLERANCE = 1e-9
 #: Dollars a unit's threshold components may miss what a check expects.
 UNIT_TOLERANCE = 1e-6
+#: How many FMLI summaries in each threshold component keep a reproduction
+#: residual on the item-level path: the summary's total less its MTBI
+#: records, at most ``REPRODUCTION_TOLERANCE`` dollars a quarter.
+#: ``apply_bls_paper_definition`` removes RNTAPY, OTHLOD and MRTPRNO from
+#: shelter, FDMAP from food and UTILOWN and UTILRNT from utilities in full,
+#: while the item-level rules remove only their records, so each residual
+#: can separate the two runs.
+RESIDUAL_SUMMARIES = {"shelter": 3, "food": 1, "utilities": 2, "internet": 0}
 #: What each accounting key in the receipt means.
 ACCOUNTING_NOTES = {
     "other_spread": "Each term carries its component's part of the 1.2 multiplier, spreading 0.2 FCSUti in proportion to size, so a term gives what the threshold would lose without the component, with the band held fixed",
@@ -309,7 +319,7 @@ LIMITATIONS = [
     "We count home internet as out-of-pocket spending in its own component, and no in-kind total, share or contribution includes it",
     "The archived replication excludes home internet, and the canonical forecast, nowcast and projections exclude it until the forecast is next rebuilt, which is a separate change",
     "We estimate imputation uncertainty from the implicate spread and sampling uncertainty in ce_replicate_uncertainty_2019_2025.json",
-    "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), another rented unit, a property neither owned nor rented, land or a business property leave; renter_utilities garner2021 exempts renters' utilities alone from these rules, and owners' and rent-free units' such utilities leave under either setting",
+    "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), another rented unit, a property neither owned nor rented, land or a business property leave, apart from a rent-free unit's own-home codes in the next limitation; renter_utilities garner2021 exempts renters' utilities alone from these rules, so owners' utilities, and rent-free units' former-home and other-rental utilities, leave under either setting",
     "We assume a rent-free unit's own home carries the codes for a rented vacation property and for a property neither owned nor rented, so its utilities at WHATPROP 42 and 43 and its repair and maintenance records at CRMPROPI 99 count as its current home",
     "We assume the estimation sample includes rent-free units (CUTENURE 5), with owners without mortgages for the tenure means, the group that holds them in Census's SPM tables ('Owner/no mortgage/rent free'); student housing (CUTENURE 6) stays out, as Schild (2023) documents, and the same passage also leaves rent-free units out, which we keep in, with the effect reported",
     "We assume member roles set the adult and child counts: reference persons, spouses and unmarried partners count as adults at any age, every other member under 18 counts as a child, and a member with no age counts as an adult",
@@ -614,13 +624,16 @@ def written_stage_check(
     ``stage`` and ``written`` are the two runs' expenditures, both on the
     package's sample with BLS's FCSUti index, so each unit keeps its price
     factor and scale. Each unit's shelter, food and home internet must
-    match, and its utilities must differ by exactly its records for
+    match, and its utilities must differ by its records for
     :data:`VACATION_FUELS`: UCC 250913 for owners (``CUTENURE`` 1-3) and
-    250914 for every unit.
+    250914 for every unit. Each component may also differ by the
+    reproduction residuals of its :data:`RESIDUAL_SUMMARIES`, so a unit's
+    bound is :data:`UNIT_TOLERANCE` plus ``REPRODUCTION_TOLERANCE`` times
+    that count, annualized and scaled like the unit's threshold.
 
     Raises:
-        RuntimeError: If the samples differ, or a gap exceeds
-            :data:`UNIT_TOLERANCE` dollars.
+        RuntimeError: If the samples differ, or a unit's gap exceeds its
+            bound.
     """
     keys = ["ce_year", "ce_quarter", "NEWID"]
     units = stage[keys].to_numpy(dtype=np.int64)
@@ -660,24 +673,37 @@ def written_stage_check(
         "utilities": (np.where(owner, owned, 0.0) + rented) * factor,
     }
     ours, theirs = unit_components(stage), unit_components(written)
-    errors = {
-        piece: float(
-            np.abs(
-                (theirs[piece] - ours[piece]).to_numpy() - expected[piece]
-            ).max(initial=0.0)
+    gaps = {
+        piece: np.abs(
+            (theirs[piece] - ours[piece]).to_numpy() - expected[piece]
         )
         for piece in expected
     }
-    if not all(
-        np.isfinite(e) and e <= UNIT_TOLERANCE for e in errors.values()
+    bounds = {
+        piece: UNIT_TOLERANCE
+        + REPRODUCTION_TOLERANCE * RESIDUAL_SUMMARIES[piece] * factor
+        for piece in expected
+    }
+    errors = {piece: float(gaps[piece].max(initial=0.0)) for piece in gaps}
+    excess = {
+        piece: float((gaps[piece] - bounds[piece]).max(initial=-np.inf))
+        for piece in gaps
+    }
+    if not all(np.isfinite(e) for e in errors.values()) or any(
+        e > 0 for e in excess.values()
     ):
         raise RuntimeError(
             f"{target}: the written-definition stage differs from "
-            f"fcsuti_bls_definition beyond UCCs 250913 and 250914 by {errors}"
+            f"fcsuti_bls_definition beyond UCCs 250913 and 250914 and the "
+            f"reproduction residuals: largest gaps {errors}, largest excess "
+            f"over each unit's bound {excess}"
         )
     return {
         "largest_unit_error_dollars": errors,
+        "largest_unit_excess_over_bound_dollars": excess,
         "tolerance_dollars": UNIT_TOLERANCE,
+        "reproduction_tolerance_dollars": REPRODUCTION_TOLERANCE,
+        "residual_summaries": RESIDUAL_SUMMARIES,
         "units": len(stage),
         "units_with_250913_removed": int(((owned != 0) & owner).sum()),
         "units_with_250914_removed": int((rented != 0).sum()),

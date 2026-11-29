@@ -592,7 +592,7 @@ VARIANT_NAMES = {
     "vacation_kept": "Vacation homes out",
     "home_equity_kept": "Home equity out",
     "cross_tenure_kept": "Cross-tenure items out",
-    "current_residence_off": "Property-code rules for codes 1-4 (current-home shield, former home, other property, vacation by code)",
+    "current_residence_off": "Property-code rules (current-home shield for codes 1-4; former home, other property and vacation by code for every tenure)",
     "former_home_kept": "Former home out",
     "former_home_dropped": "Former home kept",
     "other_property_kept": "Other property out",

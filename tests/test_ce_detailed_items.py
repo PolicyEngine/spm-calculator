@@ -786,6 +786,7 @@ def test_components_receipt_holds_the_item_level_runs():
         ITEM_RUNS,
         LEAVE_ONE_OUT,
         MAIN_RUN,
+        RESIDUAL_SUMMARIES,
         STAGES,
         UNIT_TOLERANCE,
     )
@@ -828,9 +829,16 @@ def test_components_receipt_holds_the_item_level_runs():
         for section in items.FULLY_LINKED:
             assert check["mtbi_items"]["links"][section]["unlinked"] == 0
         written = item["written_stage_check"][year]
+        assert written["tolerance_dollars"] == UNIT_TOLERANCE
+        assert written["residual_summaries"] == RESIDUAL_SUMMARIES
+        # Every unit sits within its bound: home internet exactly, the other
+        # components within their reproduction residuals.
         assert (
-            max(written["largest_unit_error_dollars"].values())
-            <= UNIT_TOLERANCE
+            max(written["largest_unit_excess_over_bound_dollars"].values())
+            <= 0
+        )
+        assert (
+            written["largest_unit_error_dollars"]["internet"] <= UNIT_TOLERANCE
         )
         stages = item["cumulative"]["years"][year]
         assert set(stages) == set(order)
