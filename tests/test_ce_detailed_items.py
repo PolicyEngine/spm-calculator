@@ -444,17 +444,22 @@ _POOL = {
 }
 
 
-def synthetic(seed: int, tenures=(1, 2, 3, 4, 5), n: int = 30):
-    """Units in 2019Q3 and 2024Q3, their records, and FMLI summaries that
-    hold them, plus food away and telephone amounts no record carries."""
+def synthetic(
+    seed: int,
+    tenures=(1, 2, 3, 4, 5),
+    n: int = 30,
+    quarters=((2019, 3), (2024, 3)),
+):
+    """Units in ``quarters`` (by default 2019Q3 and 2024Q3), their records,
+    and FMLI summaries that hold them, plus food away and telephone amounts
+    no record carries."""
     rng = np.random.default_rng(seed)
-    quarters = [(2019, 3), (2024, 3)]
     units = pd.DataFrame(
         {
             "NEWID": np.arange(1, n + 1),
             "CUTENURE": rng.choice(tenures, n),
-            "ce_year": [quarters[i % 2][0] for i in range(n)],
-            "ce_quarter": 3,
+            "ce_year": [quarters[i % len(quarters)][0] for i in range(n)],
+            "ce_quarter": [quarters[i % len(quarters)][1] for i in range(n)],
         }
     )
     rows = []
@@ -509,7 +514,12 @@ def synthetic(seed: int, tenures=(1, 2, 3, 4, 5), n: int = 30):
         .to_numpy()
         for name, uccs in items.MEMOS.items()
     }
-    redesign = units["ce_year"].to_numpy() == 2024
+    redesign = np.array(
+        [
+            items.vintage(year, quarter) == "C"
+            for year, quarter in zip(units["ce_year"], units["ce_quarter"])
+        ]
+    )
     away_other = np.round(rng.uniform(0, 300, n), 2)
     telephone = np.round(rng.uniform(0, 200, n), 2)
     summaries = {
@@ -726,6 +736,56 @@ def test_food_rule_writes_food_for_every_row(seed):
     )
 
 
+@settings(max_examples=30, deadline=None)
+@given(st.integers(0, 2**32 - 1))
+def test_grocery_only_rule_drops_190904_from_2023q2(seed):
+    frame, records = synthetic(
+        seed, quarters=((2019, 3), (2023, 3), (2024, 3))
+    )
+    off = build_detailed_items(frame, records, ItemSteps.all_off())
+    rule = build_detailed_items(
+        frame,
+        records,
+        dataclasses.replace(
+            ItemSteps.all_off(), food_at_home="grocery_only_from_2023q2"
+        ),
+    )
+    covered = (
+        frame["ce_year"].to_numpy() * 10 + frame["ce_quarter"].to_numpy()
+        >= 20232
+    )
+    assert covered.any() and not covered.all()
+
+    def ucc_sum(ucc):
+        return (
+            records.loc[records["UCC"] == ucc]
+            .groupby("NEWID")["amount"]
+            .sum()
+            .reindex(frame["NEWID"], fill_value=0.0)
+            .to_numpy()
+        )
+
+    grocery = 0.8 * ucc_sum(790210)
+    np.testing.assert_allclose(
+        kept(rule, "FOOD"),
+        np.where(covered, grocery + kept(off, "FDAWAY"), kept(frame, "FOOD")),
+        atol=1e-9,
+    )
+    np.testing.assert_allclose(
+        kept(rule, "FDHOME")[covered], grocery[covered], atol=1e-9
+    )
+    # The main rule leaves FMLI's food on the 2023Q2-2024Q1 rows.
+    main = build_detailed_items(
+        frame,
+        records,
+        dataclasses.replace(ItemSteps.all_off(), food_at_home="from_2024q2"),
+    )
+    middle = (frame["ce_year"] == 2023).to_numpy()
+    np.testing.assert_allclose(
+        kept(main, "FOOD")[middle], kept(frame, "FOOD")[middle], atol=1e-9
+    )
+
+
 def test_rent_free_units_keep_their_own_home_utilities():
     records = pd.DataFrame(
         {
@@ -812,6 +872,12 @@ def test_components_receipt_holds_the_item_level_runs():
     # list of its own.
     order = item["cumulative"]["order"]
     assert order == list(CUMULATIVE_ORDER) == ["broad", *CUMULATIVE]
+    # FMLI's 2023Q2-2024Q1 food at home already takes the main food rule.
+    grocery = item["grocery_allocation_check"]
+    assert grocery["quarters"] == ["2023Q2", "2023Q3", "2023Q4", "2024Q1"]
+    assert grocery["units"] > 0
+    assert grocery["largest_unit_gap_dollars"] <= grocery["tolerance_dollars"]
+    assert grocery["tolerance_dollars"] == items.REPRODUCTION_TOLERANCE
     off = item["all_rules_off_check"]
     assert off["sample_policy"] == BlsSamplePolicy.package().to_dict()
     assert off["tolerance"] == ALL_OFF_TOLERANCE

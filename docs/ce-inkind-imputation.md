@@ -977,14 +977,20 @@ suffix 2) and the vacation rule for owned vacation homes (suffix 3). The
 receipt reports the effect of `garner2021`.
 
 **Food at home.** BLS's [SPM methods page](https://www.bls.gov/pir/spmhome.htm)
-describes food at home for its 2024 thresholds as 80% of UCC 790210, total
-grocery-store purchases, and names no quarters. The main run applies that to
-2024Q2 and later files and adds UCC 190904, food prepared by the unit on
-trips, in full; the quarters, adding 190904 and keeping FMLI's food at home on
-earlier files are our assumptions. FMLI's 2023Q2–2024Q1 files already set
-UCC 790240 to 80% of 790210 for every unit; before 2023Q2, 790240 holds the
-usual weekly food-at-home answer. The `food_all_quarters` variant applies 80%
-of 790210 plus 190904 in every quarter.
+says the CE Interview has asked about food and nonfood groceries combined
+since April 2023 and, for its 2024 and 2025 thresholds, derives food at home
+as 80% of UCC 790210, total grocery purchases; it names neither UCC 190904
+nor the files. FMLI's 2023Q2–2024Q1 files already set UCC
+790240 to 80% of 790210 for every unit, and their food at home sums 790240
+and UCC 190904, food prepared by the unit on trips; the loader stops if any
+unit's 790240 misses 80% of its 790210 (the receipt's
+`grocery_allocation_check`). The main run keeps FMLI's food at home through
+2024Q1 and writes 80% of 790210 plus 190904 on 2024Q2 and later files, so
+every file from 2023Q2 takes that rule. Adding 190904 in full and keeping
+FMLI's food at home before 2023Q2 are our assumptions; before 2023Q2, 790240
+holds the usual weekly food-at-home answer. The `food_no_190904` variant
+drops 190904 from 2023Q2, and `food_all_quarters` applies 80% of 790210
+plus 190904 in every quarter.
 
 **Sample.** We assume member roles set the adult and child counts: reference
 persons, spouses and unmarried partners count as adults at any age, every

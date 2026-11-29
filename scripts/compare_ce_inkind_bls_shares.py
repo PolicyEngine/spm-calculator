@@ -108,6 +108,7 @@ from spm_calculator.ce_bls_shares import (
 from spm_calculator.ce_decomposition import BLS_FCSUTI_INDEX
 from spm_calculator.ce_detailed_items import (
     FORMER_HOME_DROPPED,
+    GROCERY_QUESTION_START,
     ITEM_FRAME_COLUMNS,
     RENTER_UTILITIES,
     RENTER_UTILITY_RULES,
@@ -117,6 +118,7 @@ from spm_calculator.ce_detailed_items import (
     build_detailed_items,
     load_detailed_items,
     sample_item_totals,
+    vintage,
     window_records,
 )
 from spm_calculator.ce_inkind import (
@@ -255,6 +257,12 @@ LEAVE_ONE_OUT = {
         dataclasses.replace(MAIN_STEPS, food_at_home="all_quarters"),
         MAIN_SAMPLE,
     ),
+    "food_no_190904": (
+        dataclasses.replace(
+            MAIN_STEPS, food_at_home="grocery_only_from_2023q2"
+        ),
+        MAIN_SAMPLE,
+    ),
     "tenure5_renter": (
         MAIN_STEPS,
         dataclasses.replace(MAIN_SAMPLE, tenure5="renter"),
@@ -323,7 +331,7 @@ LIMITATIONS = [
     "We assume a rent-free unit's own home carries the codes for a rented vacation property and for a property neither owned nor rented, so its utilities at WHATPROP 42 and 43 and its repair and maintenance records at CRMPROPI 99 count as its current home",
     "We assume the estimation sample includes rent-free units (CUTENURE 5), with owners without mortgages for the tenure means, the group that holds them in Census's SPM tables ('Owner/no mortgage/rent free'); student housing (CUTENURE 6) stays out, as Schild (2023) documents, and the same passage also leaves rent-free units out, which we keep in, with the effect reported",
     "We assume member roles set the adult and child counts: reference persons, spouses and unmarried partners count as adults at any age, every other member under 18 counts as a child, and a member with no age counts as an adult",
-    "BLS's SPM methods page describes food at home for its 2024 thresholds as 80 percent of UCC 790210 and names no quarters; applying that to 2024Q2 and later files, adding UCC 190904 in full and keeping FMLI's food at home on earlier files are our assumptions",
+    "BLS's SPM methods page says the CE Interview has asked about food and nonfood groceries combined since April 2023 and, for its 2024 and 2025 thresholds, derives food at home as 80 percent of UCC 790210; it names neither UCC 190904 nor the files; FMLI's 2023Q2-2024Q1 files already set UCC 790240 to 80 percent of 790210 for every unit (grocery_allocation_check), so the main run's food at home is 80 percent of 790210 plus 190904 on every file from 2023Q2, as FMLI's own food at home is on the 2023Q2-2024Q1 files; adding 190904 in full and keeping FMLI's food at home on earlier files are our assumptions, with food_no_190904 and food_all_quarters reporting the alternatives",
     "Items from the 2024Q2 housing section that carry no property code (UCCs 230143, 230144, 270906 and 270907) stay for every tenure (our assumption); the receipt reports their dollars",
     "The rental-assistance imputation's paid rent includes rent for rented units other than the unit the CE interviewed (RNT SAMP_UN 2), which the item-level runs remove from shelter",
     "Leave-one-out effects let a rule's records fall to the next rule that matches, so each measures what that rule alone removes, and the effects need not add to the cumulative path's; turning current residence off drops every use of the property codes for codes 1-4, the current-home shield included, so that row measures the property-code rules as a whole",
@@ -579,6 +587,33 @@ def item_definition_check(
             "before": int((units_before["shelter"] < 0).sum()),
             "after": int((units_after["shelter"] < 0).sum()),
         },
+    }
+
+
+def grocery_allocation_check(item_checks: dict) -> dict:
+    """The loader's largest unit gap between UCC 790240 and 80 percent of
+    UCC 790210 on the files from 2023Q2 that still carry 790240.
+
+    FMLI's food at home on those files sums 790240 and 190904, so the main
+    run's food rule, which starts at 2024Q2, covers them only if 790240 is
+    80 percent of 790210 for every unit; ``load_detailed_items`` stops
+    beyond ``REPRODUCTION_TOLERANCE``.
+    """
+    quarters = sorted(
+        q
+        for q in item_checks
+        if q >= GROCERY_QUESTION_START and vintage(*q) == "B"
+    )
+    if not quarters:
+        raise RuntimeError("no 2023Q2-2024Q1 files to check")
+    gaps = [item_checks[q]["grocery_allocation_gap_dollars"] for q in quarters]
+    if any(gap is None for gap in gaps):
+        raise RuntimeError("a 2023Q2-2024Q1 file lacks the grocery check")
+    return {
+        "quarters": [f"{y}Q{q}" for y, q in quarters],
+        "units": sum(item_checks[q]["units"] for q in quarters),
+        "largest_unit_gap_dollars": max(gaps),
+        "tolerance_dollars": REPRODUCTION_TOLERANCE,
     }
 
 
@@ -1185,6 +1220,7 @@ def main() -> None:
         )
         item_inputs[quarter].attrs = {}
     print(f"Loaded {len(raw)} CE quarters", flush=True)
+    grocery_check = grocery_allocation_check(item_checks)
     fmli = pd.concat(raw.values(), ignore_index=True)
     units = load_ce_unit_inputs(quarters, cache_dir=args.ce_cache)
     ce_units = ce_unit_covariates(fmli, units)
@@ -1527,6 +1563,7 @@ def main() -> None:
             "item_steps": MAIN_STEPS.to_dict(),
             "sample_policy": MAIN_SAMPLE.to_dict(),
             "definition_check": item_checks_by_year,
+            "grocery_allocation_check": grocery_check,
             "leave_one_out": leave_one_out,
             "leave_one_out_ranking": ranking,
             "cumulative": cumulative,

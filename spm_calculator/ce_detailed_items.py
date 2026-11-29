@@ -101,7 +101,16 @@ RENTER_UTILITIES = "current_only"
 FORMER_HOME_DROPPED = True
 
 RENTER_UTILITY_RULES = ("garner2021", "current_only")
-FOOD_AT_HOME_RULES = ("fmli", "from_2024q2", "all_quarters")
+FOOD_AT_HOME_RULES = (
+    "fmli",
+    "from_2024q2",
+    "all_quarters",
+    "grocery_only_from_2023q2",
+)
+#: The first collection quarter of the CE's combined grocery question
+#: (April 2023), from which BLS's SPM methods page derives food at home as
+#: 80 percent of UCC 790210.
+GROCERY_QUESTION_START = (2023, 2)
 
 #: First and last collection quarters whose UCC sets reproduce FMLI.
 COVERAGE = ((2014, 2), (2025, 1))
@@ -361,8 +370,12 @@ class ItemSteps:
 
     The defaults are the main run's. ``food_at_home`` sets food at home to
     80 percent of UCC 790210 plus UCC 190904 on 2024Q2+ files
-    (``"from_2024q2"``), on every file (``"all_quarters"``), or leaves
-    FMLI's summaries (``"fmli"``).
+    (``"from_2024q2"``), on every file (``"all_quarters"``), to 80 percent
+    of UCC 790210 alone on files from 2023Q2 (``"grocery_only_from_2023q2"``,
+    the methods page's wording), or leaves FMLI's summaries (``"fmli"``).
+    FMLI's 2023Q2-2024Q1 files already set UCC 790240 to 80 percent of
+    790210, so ``"from_2024q2"`` gives 80 percent of 790210 plus 190904 on
+    every file from 2023Q2.
     """
 
     pay: bool = True
@@ -628,22 +641,28 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     and memo summary of :data:`LEAF_UCCS`, :data:`COMPOSITES` and
     :data:`MEMOS` for every unit within :data:`REPRODUCTION_TOLERANCE`,
     beyond the units :data:`KNOWN_EXCEPTIONS` allows. That check is the
-    guard against a UCC the sets miss.
+    guard against a UCC the sets miss. On the files from 2023Q2 that still
+    carry UCC 790240 (vintage B), FMLI's food at home sums 790240 and
+    190904, so the main food rule, which starts at 2024Q2, covers them only
+    if each unit's 790240 is 80 percent of its 790210; the check records
+    the largest gap and stops beyond the tolerance.
 
     Returns:
         The records (``ce_year``, ``ce_quarter``, ``NEWID``, ``UCC``,
         ``leaf``, ``amount`` as an outlay, ``expn_class`` code), less the
         food-away and telephone records no rule reads, and a record of the
         checks: units, records, the largest gap per summary, links and
-        unlinked dollars by EXPN section and ``CUTENURE``, and records by
-        class.
+        unlinked dollars by EXPN section and ``CUTENURE``, records by
+        class and, on vintage B files, the largest gap between UCC 790240
+        and 80 percent of 790210 (``None`` elsewhere).
 
     Raises:
         ValueError: On a missing source, a quarter outside
             :data:`COVERAGE`, a repeated ``NEWID``, a record for a unit not
             in ``fmli``, a nonfinite cost, a summary the records miss, an
-            unlinked record in a :data:`FULLY_LINKED` section, or an EXPN
-            code outside the dictionary.
+            unlinked record in a :data:`FULLY_LINKED` section, an EXPN
+            code outside the dictionary, or, on a vintage B file, a unit
+            whose UCC 790240 misses 80 percent of its 790210.
     """
     source = fmli.attrs.get("source") or {}
     bundle, member = source.get("bundle_path"), source.get("member")
@@ -774,6 +793,25 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             f"{target}: MTBI records miss FMLI summaries for {failures} "
             f"units beyond {REPRODUCTION_TOLERANCE} dollars"
         )
+    grocery_gap = None
+    if vintage(year, quarter) == "B":
+
+        def by_unit(code: int) -> np.ndarray:
+            use = ucc == code
+            return np.bincount(
+                position[use], weights=amount[use], minlength=len(units)
+            )
+
+        grocery_gap = float(
+            np.abs(
+                by_unit(790240) - FOOD_AT_HOME_GROCERY_SHARE * by_unit(790210)
+            ).max(initial=0.0)
+        )
+        if grocery_gap > REPRODUCTION_TOLERANCE:
+            raise ValueError(
+                f"{target}: UCC 790240 misses 80 percent of 790210 by "
+                f"{grocery_gap} dollars"
+            )
 
     keep = ~np.isin(leaf, _UNUSED_LEAVES) & ~(
         np.isin(leaf, ("FDHOME", "GROCER", "grocery_memo"))
@@ -797,6 +835,7 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         "records": int(len(mtbi)),
         "tolerance_dollars": REPRODUCTION_TOLERANCE,
         "largest_unit_gap_dollars": gaps,
+        "grocery_allocation_gap_dollars": grocery_gap,
         "allowed_exceptions": dict(allowed),
         "links": links,
         "records_by_class": {
@@ -1134,13 +1173,19 @@ def build_detailed_items(
             pd.to_numeric(frame["ce_year"]).to_numpy() * 10
             + pd.to_numeric(frame["ce_quarter"]).to_numpy()
         )
-        rewrite = (
-            np.ones(n, dtype=bool)
-            if steps.food_at_home == "all_quarters"
-            else quarter_key >= 20242
-        )
+        if steps.food_at_home == "all_quarters":
+            rewrite = np.ones(n, dtype=bool)
+        elif steps.food_at_home == "grocery_only_from_2023q2":
+            first_year, first_quarter = GROCERY_QUESTION_START
+            rewrite = quarter_key >= first_year * 10 + first_quarter
+        else:
+            rewrite = quarter_key >= 20242
         grocery = per_row(ucc == 790210)
-        prepared = per_row(ucc == 190904)
+        prepared = (
+            np.zeros(n)
+            if steps.food_at_home == "grocery_only_from_2023q2"
+            else per_row(ucc == 190904)
+        )
         at_home = FOOD_AT_HOME_GROCERY_SHARE * grocery + prepared
         if has_grocer[~rewrite].any():
             raise ValueError("GROCER rows must take the food-at-home rule")
