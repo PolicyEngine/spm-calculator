@@ -939,12 +939,10 @@ def apply_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
     renters' utilities for any property but a rented vacation home. Other
     lodging holds vacation homes, school housing and lodging on trips, per
     the CE hierarchy and glossary (https://www.bls.gov/cex/csxgloss.htm).
-    Garner's Brookings slides list home equity loans and lines of credit
-    among what FCSU does not include: "No home equity loans or lines of
-    credit" (Garner 2019, slide 26,
-    https://www.census.gov/content/dam/Census/library/working-papers/2019/demo/Brookings_%20Garner_%20Presentation_Slides_5_20_19_Thresholds.pdf),
-    and "Home equity loans or lines of credit", in red under "Already
-    incorporated in FCSU—does not include in red" (Garner 2020, slide 40,
+    Garner's 2020 Brookings slides list home equity loans and lines of
+    credit among what FCSU does not include: "Home equity loans or lines of
+    credit", in red under "Already incorporated in FCSU—does not include in
+    red" (Garner 2020, slide 40,
     https://www.bls.gov/pir/spm/Garner_Brookings_Changs_10_14_20.pdf). The
     slides name no UCCs. The FMLI summary of each amount is:
 

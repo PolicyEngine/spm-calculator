@@ -18,8 +18,9 @@ the 2014Q2-2025Q1 files implement them; three vintages differ:
   190901, 790410 and 790430, and other lodging drops 220212, 240313 and
   240323 and adds 320626;
 - from 2024Q2, ``GROCER`` (790210 + 190904) replaces ``FOOD`` and
-  ``FDHOME``, maintenance adds 230143, rent and rental costs add 230144,
-  and water and public services add 270906 and 270907.
+  ``FDHOME``, maintenance drops 230142 and adds 230143, rent and rental
+  costs drop 230141 and add 230144, and water and public services add
+  270906 and 270907.
 
 A quarter outside 2014Q2-2025Q1 raises, since its sets are unchecked.
 
@@ -35,27 +36,37 @@ The rules, in priority order, one reason per record (:data:`REASONS`):
    210310);
 3. ``vacation``: vacation-home shelter (the rest of ``OTHLOD``, and
    ``MRTPRNO``), owned and rented vacation-home utilities (UCC suffixes 3
-   and 4), and, with ``current_residence``, any record whose property code
-   marks a vacation home;
+   and 4), and, with ``current_residence``, any shelter or utility record
+   whose property code marks a vacation home;
 4. ``home_equity``: :data:`spm_calculator.ce_bls_shares.HOME_EQUITY_UCCS`;
 5. ``cross_tenure``: owners' renter outlays (``RNTXRP`` UCCs and suffix-1
    utilities) and renters' owner outlays (``OWNDWE`` and ``EMRTPNO`` UCCs
    and suffix-2 utilities), keyed on ``CUTENURE``; never for rent-free
    units (code 5);
 6. ``former_home`` and 7. ``other_property``: with ``current_residence``,
-   records whose property code marks a former home or another property.
+   shelter and utility records whose property code marks a former home or
+   another property.
 
 A record's property code comes from the CE expenditure (EXPN) file its
-MTBI ``RTYPE`` names (:func:`expn_classes`). A record coded as the unit's
-current home is shielded from rules 3, 5, 6 and 7, never from 1, 2 or 4.
-For rent-free units the shield always applies, and utilities for a rented
-vacation property or a property neither owned nor rented (``WHATPROP`` 42
-and 43, ``CRMPROPI`` 99) count as the current home; we assume a rent-free
-unit's own home carries those codes. The mapping of EXPN codes to the
-current residence is our reading of a primary-residence restriction.
+MTBI ``RTYPE`` names (:func:`expn_classes`). We count shelter and
+utilities for the current residence only, using the CE's property codes;
+that mapping is our reading. With ``current_residence``, a record coded as
+the unit's current home is shielded from rules 3, 5, 6 and 7, never from
+1, 2 or 4. Turning ``current_residence`` off drops every use of the
+property codes for codes 1-4: no record leaves for its code and none is
+shielded, so the UCC rules alone apply.
+
+For rent-free units (``CUTENURE`` 5) the shield applies whatever
+``current_residence`` says, and records coded for a rented vacation
+property or a property neither owned nor rented count as the current
+home: utilities at ``WHATPROP`` 42 and 43, and repair and maintenance
+records at ``CRMPROPI`` 99. We assume a rent-free unit's own home carries
+those codes.
 
 Turning a rule off lets its records fall to the next rule that matches, so
-a leave-one-out effect measures what that rule alone removes.
+a leave-one-out effect measures what that rule alone removes. Since
+``current_residence`` also lifts the shield for codes 1-4, its
+leave-one-out effect measures the property-code rules as a whole.
 """
 
 from __future__ import annotations
@@ -78,11 +89,12 @@ from spm_calculator.ce_internet import mtbi_member
 from spm_calculator.ce_threshold import FOOD_AT_HOME_GROCERY_SHARE
 from spm_calculator.equivalence_scale import REFERENCE_RAW_SCALE
 
-#: Renters' utilities: ``"current_only"`` applies the current-residence,
-#: cross-tenure and vacation rules to them as to owners (our reading of the
-#: sample-unit rule); ``"garner2021"`` keeps every utility a renter pays
-#: but those for rented vacation homes, as Garner and Munoz (2021, fn. 1)
-#: write.
+#: Renters' utilities. ``"current_only"``, our reading, counts them for the
+#: current residence only, using the CE's property codes, as for owners:
+#: the property-code rules and the cross-tenure (suffix 2) and
+#: owned-vacation (suffix 3) rules apply to them. ``"garner2021"`` keeps a
+#: renter's utilities for any property but a rented vacation home, as
+#: Garner and Munoz (2021, fn. 1) write.
 RENTER_UTILITIES = "current_only"
 #: Whether outlays on a home the unit left during the reference period
 #: (``OWNY*`` 200) leave the current residence: our reading.
@@ -829,8 +841,9 @@ _HOME_OF = np.array(
 def home_class(expn_class: np.ndarray, cutenure: np.ndarray) -> np.ndarray:
     """Each record's ``home_class`` code (:data:`HOME_CLASSES`).
 
-    For rent-free units (``CUTENURE`` 5), a rented vacation property and a
-    property neither owned nor rented count as the current home.
+    For rent-free units (``CUTENURE`` 5), records coded for a rented
+    vacation property or a property neither owned nor rented (utilities and
+    repair and maintenance records alike) count as the current home.
     """
     out = _HOME_OF[np.asarray(expn_class, dtype=np.int64)].copy()
     rent_free = np.asarray(cutenure) == 5
@@ -856,6 +869,9 @@ def tag_records(
     renter = tenure == 4
     rent_free = tenure == 5
     home = home_class(expn, tenure)
+    # For codes 1-4 the shield sits on the current-residence switch, so
+    # turning it off drops every use of the property codes; rent-free units
+    # keep theirs, which follow the code-5 sample switch.
     shield = (home == _HOME["current"]) & (steps.current_residence | rent_free)
     no_code = np.isin(ucc, NO_PROPERTY_CODE_UCCS)
     utility = np.isin(leaf, UTILITY_LEAVES)

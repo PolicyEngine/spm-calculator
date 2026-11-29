@@ -5,11 +5,14 @@ under 18 as a child (FMLI's ``PERSLT18``) and drops rent-free units
 (``CUTENURE`` 5) and student housing (6). This module builds the sample a
 second way, as research options:
 
-- Member roles from the MEMI file (``unit_rule="member_file"``): the
-  reference person, spouse and unmarried partner (``CU_CODE`` 1, 2 and 0)
-  count as adults at any age, and every other member under 18 counts as a
-  child, unrelated members included. A member with no ``AGE`` counts as an
-  adult, as FMLI's ``PERSLT18`` counts them. This is our assumption.
+- Member roles from the MEMI file (``unit_rule="member_file"``) set the
+  adult and child counts: the reference person, spouse and unmarried
+  partner (``CU_CODE`` 1, 2 and 0) count as adults at any age, and every
+  other member under 18 counts as a child, unrelated members included. A
+  member with no ``AGE`` counts as an adult. This is our assumption. Only a
+  member whose ``AGE`` is under 18 can count as a child, as in the CE
+  dictionary's ``PERSLT18`` (``AGE < 18``), which also counts a reference
+  person, spouse or partner under 18.
 - Rent-free units: the estimation sample includes rent-free units (our
   assumption), as owners without mortgages for the tenure means by
   default. Census's SPM tables group "Owner/no mortgage/rent free"
@@ -17,8 +20,10 @@ second way, as research options:
   Table 4). The alternatives are renters, the pooled band alone
   (:data:`POOLED_ONLY`, in no tenure's mean) and exclusion.
 - Student housing stays out, as Schild (2023) documents for BLS's
-  thresholds; ``CUTENURE`` 3 (owner, mortgage status not reported) is
-  excluded by default and has no rows with children in 2014Q2-2025Q1.
+  thresholds. The same passage also leaves rent-free units out of BLS's
+  estimation sample; we keep them in (our assumption), and the receipts
+  report the effect. ``CUTENURE`` 3 (owner, mortgage status not reported)
+  is excluded by default and has no rows with children in 2014Q2-2025Q1.
 
 :func:`prepare_out_of_pocket_bls` runs the out-of-pocket stages on this
 sample and returns what
@@ -388,7 +393,7 @@ def prepare_out_of_pocket_bls(
     first = _stages(ce, target_year, policy, median_share, cpi_series)
     second = _stages(ce, target_year, policy, median_share, cpi_series)
     if first[2] != second[2] or first[3] != second[3]:
-        raise RuntimeError("Rebuilt BLS-sample stages differ")
+        raise RuntimeError("Rebuilt item-level sample stages differ")
     diagnostics, expenditures, construction, thresholds, estimation = first
     construction = dict(construction)
     approximations = list(construction["approximations"])
