@@ -119,7 +119,7 @@ RECORDS = [
     (1, 7, 1, "UTC", 260113, 30.0),  # vacation electricity, property 3
     (1, 8, 1, "OPF", 830203, -90.0),  # home-equity loan principal
     (1, 9, 1, "OPF", 220313, 15.0),  # home-equity loan interest
-    (2, 1, 1, "RNT", 210110, 900.0),  # rent, sample unit
+    (2, 1, 1, "RNT", 210110, 900.0),  # rent, current home (SAMP_UN 1)
     (2, 2, 1, "UTC", 260111, 80.0),  # renter electricity, rented unit
     (2, 3, 1, "UTC", 260112, 25.0),  # owned-home code, not owned or rented
     (2, 4, 1, "UTC", 260114, 10.0),  # rented vacation property
@@ -150,10 +150,12 @@ SUMMARIES = (
 )  # fmt: skip
 
 
-def hand_fmli(year: int = 2019, quarter: int = 3) -> pd.DataFrame:
+def hand_fmli(
+    year: int = 2019, quarter: int = 3, leaves=LEAVES
+) -> pd.DataFrame:
     rows = []
     for newid, cutenure in ((1, 1), (2, 4), (3, 5)):
-        leaf = {name: LEAVES[newid].get(name, 0.0) for name in SUMMARIES}
+        leaf = {name: leaves[newid].get(name, 0.0) for name in SUMMARIES}
         leaf["OWNDWE"] = leaf["MRTINT"] + leaf["PROPTX"] + leaf["MRPINS"]
         leaf["RENDWE"] = leaf["RNTXRP"] + leaf["RNTAPY"]
         leaf["SHELT"] = leaf["OWNDWE"] + leaf["RENDWE"] + leaf["OTHLOD"]
@@ -277,6 +279,115 @@ def test_main_rules_on_the_hand_bundle(tmp_path):
         dataclasses.replace(ItemSteps(), renter_utilities="garner2021"),
     )
     np.testing.assert_allclose(kept(garner, "UTIL"), [100.0, 105.0, 52.0])
+
+
+#: Records that reach the property-code rules: a vacation-home property tax
+#: (OPB property 3, OWNY 300), a land property tax (OWNY 400), the owner's
+#: rent for its own unit (SAMP_UN 1), which only the current-home shield
+#: keeps from the cross-tenure rule, and the renter's rent for another unit
+#: (SAMP_UN 2).
+CODED_RECORDS = [
+    (1, 20, 1, "OPB", 220211, 45.0),  # property tax, vacation home
+    (1, 10, 1, "OPB", 220211, 80.0),  # property tax, land
+    (1, 12, 1, "RNT", 210110, 60.0),  # owner's rent, current home
+    (2, 5, 1, "RNT", 210110, 200.0),  # renter's rent, another unit
+]
+
+
+def coded_bundle(tmp_path):
+    """The hand bundle plus :data:`CODED_RECORDS`, loaded."""
+    leaves = {newid: dict(values) for newid, values in LEAVES.items()}
+    leaves[1]["PROPTX"] += 45.0 + 80.0
+    leaves[1]["RNTXRP"] += 60.0
+    leaves[2]["RNTXRP"] += 200.0
+    expn = expn_tables()
+    expn["opb"] = pd.concat(
+        [
+            expn["opb"],
+            pd.DataFrame(
+                [(20193, 1, 10, 1, 4, 400)], columns=expn["opb"].columns
+            ),
+        ],
+        ignore_index=True,
+    )
+    expn["rnt"] = pd.concat(
+        [
+            expn["rnt"],
+            pd.DataFrame(
+                [(20193, 1, 12, 1, 1), (20193, 2, 5, 1, 2)],
+                columns=expn["rnt"].columns,
+            ),
+        ],
+        ignore_index=True,
+    )
+    fmli = hand_bundle(
+        tmp_path,
+        fmli=hand_fmli(leaves=leaves),
+        expn=expn,
+        records=RECORDS + CODED_RECORDS,
+    )
+    records, _ = load_detailed_items(fmli)
+    frame = fmli.copy()
+    frame.attrs = {}
+    return frame, records
+
+
+def test_property_codes_reach_vacation_and_other_property(tmp_path):
+    frame, records = coded_bundle(tmp_path)
+    out = build_detailed_items(frame, records, ItemSteps())
+    # The vacation-home property tax leaves by its property code alone,
+    # the land tax and the renter's rent for another unit as other
+    # property, and the shield keeps the owner's rent for its own unit.
+    assert out["item_removed_vacation"].tolist() == [75.0, 10.0, 0.0]
+    assert out["item_removed_other_property"].tolist() == [80.0, 200.0, 0.0]
+    assert out["item_removed_cross_tenure"].tolist() == [400.0, 25.0, 0.0]
+    assert out["item_removed_former_home"].tolist() == [50.0, 0.0, 0.0]
+    np.testing.assert_allclose(kept(out, "SHELT"), [360.0, 900.0, 0.0])
+    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 52.0])
+
+
+def test_current_residence_off_drops_property_codes_for_codes_1_to_4(
+    tmp_path,
+):
+    """Without the current-residence rule, no record of codes 1-4 leaves
+    for its property code and none is shielded, so the UCC rules alone
+    apply; rent-free units keep their current-home shield."""
+    frame, records = coded_bundle(tmp_path)
+    out = build_detailed_items(
+        frame,
+        records,
+        dataclasses.replace(ItemSteps(), current_residence=False),
+    )
+    assert out["item_removed_former_home"].tolist() == [0.0, 0.0, 0.0]
+    assert out["item_removed_other_property"].tolist() == [0.0, 0.0, 0.0]
+    # Vacation and cross-tenure by UCC only: the owner's rent for its own
+    # unit loses the shield and leaves as cross-tenure.
+    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 0.0]
+    assert out["item_removed_cross_tenure"].tolist() == [460.0, 25.0, 0.0]
+    np.testing.assert_allclose(kept(out, "SHELT"), [475.0, 1100.0, 0.0])
+    # The rent-free unit keeps its rented-vacation-coded utility.
+    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 52.0])
+
+
+@settings(max_examples=40, deadline=None)
+@given(st.integers(0, 2**32 - 1), st.data())
+def test_current_residence_off_ignores_codes_1_to_4_property_codes(seed, data):
+    steps = dataclasses.replace(
+        data.draw(steps_strategy()), current_residence=False
+    )
+    frame, records = synthetic(seed)
+    tenure = frame.set_index("NEWID").loc[records["NEWID"], "CUTENURE"]
+    tenure = tenure.to_numpy(dtype=float)
+    coded = tag_records(records, tenure, steps)
+    blind = tag_records(
+        records.assign(
+            expn_class=np.full(len(records), CLASS["none"], dtype=np.int8)
+        ),
+        tenure,
+        steps,
+    )
+    paying = tenure != 5
+    assert (coded[paying] == blind[paying]).all()
 
 
 def test_every_rule_off_reproduces_fmli_exactly(tmp_path):
@@ -537,7 +648,9 @@ def test_written_definitions_change_nothing_after_the_rules(seed, steps):
     )
     frame, records = synthetic(seed)
     out = build_detailed_items(frame, records, steps)
-    pd.testing.assert_frame_equal(apply_bls_paper_definition(out), out)
+    pd.testing.assert_frame_equal(
+        apply_bls_paper_definition(out), out, check_exact=True
+    )
 
 
 @settings(max_examples=40, deadline=None)
@@ -628,8 +741,26 @@ def test_rent_free_units_keep_their_own_home_utilities():
             ),
         }
     )
-    reasons = tag_records(records, np.array([5.0, 1.0, 5.0]), ItemSteps())
-    assert list(reasons) == [0, REASONS.index("vacation"), 0]
+    # The rent-free override and shield hold with the current-residence
+    # rule on or off.
+    for current in (True, False):
+        steps = dataclasses.replace(ItemSteps(), current_residence=current)
+        reasons = tag_records(records, np.array([5.0, 1.0, 5.0]), steps)
+        assert list(reasons) == [0, REASONS.index("vacation"), 0]
+    # A repair record coded for a property neither owned nor rented
+    # (CRMPROPI 99) is a rent-free unit's own home, and another property
+    # for an owner.
+    repair = pd.DataFrame(
+        {
+            "UCC": [230112, 230112],
+            "leaf": pd.Categorical(["MRPINS"] * 2, categories=items.LEAVES),
+            "expn_class": np.array(
+                [CLASS["not_owned_or_rented"]] * 2, dtype=np.int8
+            ),
+        }
+    )
+    reasons = tag_records(repair, np.array([5.0, 1.0]), ItemSteps())
+    assert list(reasons) == [0, REASONS.index("other_property")]
     # Cross-tenure rules never reach rent-free units.
     owner_coded = records.assign(
         UCC=[260112, 260112, 260112],
@@ -649,11 +780,16 @@ def test_build_rejects_records_for_units_it_lacks():
 # --- Committed receipts ---------------------------------------------------
 def test_components_receipt_holds_the_item_level_runs():
     from scripts.compare_ce_inkind_bls_shares import (
+        ALL_OFF_TOLERANCE,
         CUMULATIVE,
+        CUMULATIVE_ORDER,
         ITEM_RUNS,
         LEAVE_ONE_OUT,
+        MAIN_RUN,
         STAGES,
+        UNIT_TOLERANCE,
     )
+    from spm_calculator.ce_bls_sample import BlsSamplePolicy
 
     receipt = json.loads(COMPONENTS_RECEIPT.read_text())
     assert receipt["schema_version"] == 5
@@ -668,17 +804,50 @@ def test_components_receipt_holds_the_item_level_runs():
         assert record["item_steps"] == steps.to_dict()
         assert record["sample_policy"] == policy.to_dict()
     item = receipt["item_level"]
+    assert item["main_run"] == MAIN_RUN
     assert set(item["leave_one_out"]) == set(LEAVE_ONE_OUT)
     assert sorted(item["leave_one_out_ranking"]) == sorted(LEAVE_ONE_OUT)
-    main = receipt["runs"]["fcsuti_bls_method"]["years"]
+    # The receipt is written with sorted keys, so the path's order is a
+    # list of its own.
+    order = item["cumulative"]["order"]
+    assert order == list(CUMULATIVE_ORDER) == ["broad", *CUMULATIVE]
+    off = item["all_rules_off_check"]
+    assert off["sample_policy"] == BlsSamplePolicy.package().to_dict()
+    assert off["tolerance"] == ALL_OFF_TOLERANCE
+    assert set(off["largest_relative_difference_from_fcsuti"]) == set(
+        item["definition_check"]
+    )
+    assert (
+        max(off["largest_relative_difference_from_fcsuti"].values())
+        <= ALL_OFF_TOLERANCE
+    )
+    main = receipt["runs"][MAIN_RUN]["years"]
     for year, check in item["definition_check"].items():
         assert max(check["largest_unit_error_dollars"].values()) <= 1e-6
         assert check["mtbi_items"]["largest_unit_gap_dollars"] <= 0.005
         for section in items.FULLY_LINKED:
             assert check["mtbi_items"]["links"][section]["unlinked"] == 0
+        written = item["written_stage_check"][year]
+        assert (
+            max(written["largest_unit_error_dollars"].values())
+            <= UNIT_TOLERANCE
+        )
         stages = item["cumulative"]["years"][year]
-        assert list(stages) == ["broad", *CUMULATIVE]
-        final = stages["food_at_home"]
+        assert set(stages) == set(order)
+        # Each stage's effect is over the stage before it on the path.
+        for before, after in zip(order, order[1:]):
+            for stage in STAGES:
+                effect = stages[after]["effect_percent"][stage]
+                for tenure, value in effect.items():
+                    assert value == pytest.approx(
+                        100
+                        * (
+                            stages[after][stage][tenure]
+                            / stages[before][stage][tenure]
+                            - 1
+                        )
+                    )
+        final = stages[order[-1]]
         assert (
             final["without_in_kind"]
             == main[year]["without_in_kind"]["thresholds"]
@@ -694,6 +863,13 @@ def test_components_receipt_holds_the_item_level_runs():
                     )
 
 
+def test_docs_page_has_no_receipt_placeholders():
+    """Each ``[receipt: name]`` placeholder must give way to its rendered
+    table once the receipts are regenerated."""
+    page = (ROOT / "docs/ce-inkind-imputation.md").read_text()
+    assert "[receipt:" not in page
+
+
 def test_uncertainty_receipt_holds_the_item_level_runs():
     from scripts.compare_ce_inkind_bls_shares import ITEM_RUNS
 
@@ -705,6 +881,10 @@ def test_uncertainty_receipt_holds_the_item_level_runs():
     assert (
         check["with_in_kind_largest_relative_gap"]
         <= (check["with_in_kind_tolerance"])
+    )
+    assert (
+        check["all_rules_off_largest_relative_gap_from_fcsuti"]
+        <= check["all_rules_off_tolerance"]
     )
     for path in (
         "spm_calculator/ce_detailed_items.py",

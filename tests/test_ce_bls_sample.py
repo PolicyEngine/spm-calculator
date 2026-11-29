@@ -63,7 +63,9 @@ def test_package_policy_reproduces_prepare_out_of_pocket():
     assert ours.result["thresholds"] == reference.result["thresholds"]
     shared = [c for c in reference.expenditures if c != "tenure_type"]
     pd.testing.assert_frame_equal(
-        ours.expenditures[shared], reference.expenditures[shared]
+        ours.expenditures[shared],
+        reference.expenditures[shared],
+        check_exact=True,
     )
     assert list(ours.expenditures["tenure_type"]) == list(
         reference.expenditures["tenure_type"]
