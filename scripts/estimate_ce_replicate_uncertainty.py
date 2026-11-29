@@ -7,7 +7,7 @@ from 2019 to 2025, with the package's composite CPI and with BLS's
 published FCSUti index (``spm_calculator.ce_replicates``), each with the
 replication's own definitions and with BLS's written definitions
 (``spm_calculator.ce_bls_shares.apply_bls_paper_definition``), and, for
-the two item-level runs (``fcsuti_bls_method`` and ``package_bls_method``),
+the two item-level runs (``fcsuti_item_level`` and ``package_item_level``),
 with food, shelter and utilities rebuilt from MTBI records on the
 member-file sample with rent-free units (``spm_calculator.ce_detailed_items``
 and ``spm_calculator.ce_bls_sample``), as in
@@ -25,6 +25,8 @@ The full-sample runs with the replication's definitions must reproduce
 ``spm_calculator/data/current/ce_inkind_replication_2019_2025.json``, and
 every full-sample run must reproduce its run's thresholds and band amounts
 in ``spm_calculator/data/current/ce_inkind_bls_components_2019_2025.json``.
+The item-level path with every rule off, on the package's sample, must
+reproduce the full-sample ``fcsuti`` run with home internet.
 
 No network requests are made.
 
@@ -49,10 +51,11 @@ import pandas as pd
 import scipy
 from scipy import stats
 
-from scripts.compare_ce_inkind_bls_shares import ITEM_RUNS
+from scripts.compare_ce_inkind_bls_shares import ALL_OFF_TOLERANCE, ITEM_RUNS
 from scripts.replicate_ce_inkind import IN_KIND_COLUMNS, KEEP
 from spm_calculator.ce_bls_sample import (
     ROLE_COLUMNS,
+    BlsSamplePolicy,
     bls_sample_normalizer,
     load_member_roles,
 )
@@ -66,6 +69,7 @@ from spm_calculator.ce_bls_shares import (
 from spm_calculator.ce_decomposition import BLS_FCSUTI_INDEX
 from spm_calculator.ce_detailed_items import (
     ITEM_FRAME_COLUMNS,
+    ItemSteps,
     build_detailed_items,
     load_detailed_items,
     window_records,
@@ -192,7 +196,7 @@ METHOD = {
         "(MTBI UCCs 830203, 880120, 220313 and 880110)"
     ),
     "item_level": (
-        "the fcsuti_bls_method and package_bls_method runs rebuild each "
+        "the fcsuti_item_level and package_item_level runs rebuild each "
         "unit's food, shelter and utilities from its MTBI records and count "
         "its adults and children from the member file once, before any "
         "replicate runs; each replicate then selects the sample with rent-"
@@ -665,6 +669,30 @@ def main() -> None:
 
     targets = sorted(args.targets)
     replicate_numbers = list(range(1, args.replicates + 1))
+    # The item-level path with every rule off, on the package's sample,
+    # must reproduce the full-sample fcsuti run (replicate 0 alone).
+    all_off_gap = 0.0
+    for target in targets:
+        frame, matrix = item_window(target, ItemSteps.all_off())
+        anchor = replicate_estimates(
+            frame,
+            target,
+            weights=matrix,
+            replicates=(),
+            cpi_series=deflators["fcsuti"],
+            normalize=bls_sample_normalizer(BlsSamplePolicy.package()),
+        )
+        expected = replication["results"][str(target)]["fcsuti_deflated"]
+        all_off_gap = max(
+            all_off_gap,
+            largest_gap(
+                [anchor.without[0][t] for t in TENURES],
+                [expected["without_in_kind"][t] for t in TENURES],
+                f"item-level path with every rule off {target}",
+                ALL_OFF_TOLERANCE,
+            ),
+        )
+        del frame, matrix, anchor
     runs = {}
     # Checks of the runs with the replication's definitions, then of the
     # written-definition runs.
@@ -890,6 +918,8 @@ def main() -> None:
                     "item_level"
                 ],
                 "threshold_identity_tolerance": IDENTITY_TOLERANCE,
+                "all_rules_off_largest_relative_gap_from_fcsuti": all_off_gap,
+                "all_rules_off_tolerance": ALL_OFF_TOLERANCE,
             },
         },
         "runs": runs,

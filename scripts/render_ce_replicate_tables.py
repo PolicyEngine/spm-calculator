@@ -36,8 +36,17 @@ DEFINITION_RUN_NAMES = {
     "package_bls_definition": "Package composite CPI",
     "fcsuti_bls_definition": "BLS's FCSUti index",
 }
-#: The main estimate: BLS's written definitions and BLS's FCSUti index.
-MAIN_RUN = "fcsuti_bls_definition"
+#: The written-definition run with BLS's FCSUti index.
+DEFINITION_RUN = "fcsuti_bls_definition"
+#: The item-level runs (scripts/compare_ce_inkind_bls_shares.py's
+#: ``ITEM_RUNS``), by deflator.
+ITEM_RUN_NAMES = {
+    "package_item_level": "Package composite CPI",
+    "fcsuti_item_level": "BLS's FCSUti index",
+}
+#: The main estimate: the item-level run with BLS's FCSUti index
+#: (scripts/compare_ce_inkind_bls_shares.py's ``MAIN_RUN``).
+MAIN_RUN = "fcsuti_item_level"
 AMOUNT_NAMES = {
     "imputed_total": "All imputed benefits",
     "rental_assistance_per_renter": "Rental assistance per renter",
@@ -191,16 +200,19 @@ def render_tables(receipt: dict, components: dict) -> dict[str, str]:
         "growth": _growth_table(receipt),
         "year_over_year": _year_over_year_table(receipt, "package"),
         "amounts": _amounts_table(receipt, components),
-        "levels_bls_definition": _levels_table(receipt, MAIN_RUN),
-        "gaps_bls_definition": _gap_table(receipt, MAIN_RUN),
+        "levels_bls_definition": _levels_table(receipt, DEFINITION_RUN),
+        "gaps_bls_definition": _gap_table(receipt, DEFINITION_RUN),
         "growth_bls_definition": _growth_table(receipt, DEFINITION_RUN_NAMES),
+        "levels_item_level": _levels_table(receipt, MAIN_RUN),
+        "gaps_item_level": _gap_table(receipt, MAIN_RUN),
+        "growth_item_level": _growth_table(receipt, ITEM_RUN_NAMES),
     }
 
 
 def summarize(receipt: dict) -> dict:
     """Figures the docs prose quotes."""
     out = {}
-    for run in (*RUN_NAMES, *DEFINITION_RUN_NAMES):
+    for run in (*RUN_NAMES, *DEFINITION_RUN_NAMES, *ITEM_RUN_NAMES):
         record = receipt["runs"][run]
         ratios = record["ratio_to_bls_standard_error_range"]
         years = record["years"]

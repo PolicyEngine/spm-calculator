@@ -592,14 +592,14 @@ VARIANT_NAMES = {
     "vacation_kept": "Vacation homes out",
     "home_equity_kept": "Home equity out",
     "cross_tenure_kept": "Cross-tenure items out",
-    "current_residence_off": "Current-residence rule",
+    "current_residence_off": "Property-code rules for codes 1-4 (current-home shield, former home, other property, vacation by code)",
     "former_home_kept": "Former home out",
     "former_home_dropped": "Former home kept",
     "other_property_kept": "Other property out",
     "renter_utilities_garner2021": "Renters' utilities for the current residence only, against all but rented vacation homes",
     "renter_utilities_current_only": "Renters' utilities for all but rented vacation homes, against the current residence only",
-    "food_fmli": "Food at home from UCC 790210 on 2024Q2+ files, against FMLI's",
-    "food_all_quarters": "FMLI food at home before 2024Q2, against UCC 790210 in every quarter",
+    "food_fmli": "Food at home from 80% of UCC 790210 plus UCC 190904 on 2024Q2+ files, against FMLI's",
+    "food_all_quarters": "FMLI food at home before 2024Q2, against 80% of UCC 790210 plus UCC 190904 in every quarter",
     "tenure5_renter": "Rent-free units with owners without mortgages, against renters",
     "tenure5_pooled_only": "Rent-free units with owners without mortgages, against the band alone",
     "tenure5_excluded": "Rent-free units included, against excluded",
@@ -608,10 +608,10 @@ VARIANT_NAMES = {
 STAGE_NAMES = {
     "written_definition": "Written definitions (pay, other lodging, vacation homes)",
     "home_equity": "+ home equity",
-    "cross_tenure": "+ cross-tenure items",
-    "current_residence": "+ current residence",
+    "cross_tenure": "+ cross-tenure items (renters' utilities exempt until the next stage)",
+    "current_residence": "+ current residence (property codes; renters' utilities for the current residence only)",
     "sample": "+ member-file sample with rent-free units",
-    "food_at_home": "+ food at home from UCC 790210",
+    "food_at_home": "+ food at home from 80% of UCC 790210 plus UCC 190904 on 2024Q2+ files",
 }
 
 
@@ -626,8 +626,8 @@ def _item_level_tables(receipt: dict) -> dict[str, str]:
     years = _years(receipt)
     item = receipt["item_level"]
     tables = {
-        "gap_bls_method_fcsuti": _gap_table(receipt, "fcsuti_bls_method"),
-        "gap_bls_method_package": _gap_table(receipt, "package_bls_method"),
+        "gap_item_level_fcsuti": _gap_table(receipt, "fcsuti_item_level"),
+        "gap_item_level_package": _gap_table(receipt, "package_item_level"),
     }
     tables["item_level_effects"] = _table(
         ["Main run's choice", *years],
@@ -647,6 +647,8 @@ def _item_level_tables(receipt: dict) -> dict[str, str]:
         ],
     )
     cumulative = item["cumulative"]["years"]
+    # The receipt's keys are sorted; its order list gives the path.
+    order = item["cumulative"]["order"]
     tables["item_level_cumulative"] = _table(
         ["Stage", *years],
         [
@@ -659,7 +661,7 @@ def _item_level_tables(receipt: dict) -> dict[str, str]:
                     for y in years
                 ),
             ]
-            for stage in cumulative[years[0]]
+            for stage in order
             if stage != "broad"
         ],
     )

@@ -21,17 +21,23 @@ composite CPI and with BLS's FCSUti index, and records:
 - the same replication with food, shelter and utilities rebuilt from MTBI
   records (``spm_calculator.ce_detailed_items``) on the member-file sample
   with rent-free units (``spm_calculator.ce_bls_sample``), with each
-  deflator (``fcsuti_bls_method``, the main run, and
-  ``package_bls_method``); the main run with each rule or sample choice
+  deflator (``fcsuti_item_level``, the main run, and
+  ``package_item_level``); the main run with each rule or sample choice
   changed alone, re-ranked by effect; and one cumulative path from the
   broad run to the main run, each at three stages (out-of-pocket, with
-  home internet, with in-kind benefits).
+  home internet, with in-kind benefits), in the order the receipt's
+  ``item_level.cumulative.order`` lists.
 
 The in-band means must reproduce every threshold. The runs with the
 replication's own definitions must match
 ``ce_inkind_replication_2019_2025.json``: exactly without the stage, and
 within rounding with it, since the numeric runtime can move the last bits.
-Otherwise the script stops. It makes no network requests, and its receipt
+The item-level path with every rule off, on the package's sample, must
+reproduce the ``fcsuti`` run at every stage, and its
+written-definition-plus-home-equity stage must match the
+``fcsuti_bls_definition`` run unit by unit, apart from each unit's
+utilities, which differ by exactly UCC 250913 for owners and UCC 250914
+for every unit. Otherwise the script stops. It makes no network requests, and its receipt
 holds band means and counts, no CE or CPS records.
 
 ``scripts/render_ce_inkind_bls_tables.py`` prints the docs tables from the
@@ -80,6 +86,7 @@ from spm_calculator.ce_bls_shares import (
     HOME_EQUITY_INPUTS,
     IMPUTED,
     MTBI_TOLERANCE,
+    OWNER_CODES,
     TENURES,
     BandComponents,
     apply_bls_paper_definition,
@@ -161,6 +168,11 @@ CPI_U = "CUUR0000SA0"
 COMPONENT_TOLERANCE = 1e-9
 #: Relative disagreement accepted with the in-kind replication receipt.
 REPLICATION_TOLERANCE = 1e-12
+#: Relative disagreement accepted between the item-level path with every
+#: rule off, on the package's sample, and the broad ``fcsuti`` run.
+ALL_OFF_TOLERANCE = 1e-9
+#: Dollars a unit's threshold components may miss what a check expects.
+UNIT_TOLERANCE = 1e-6
 #: What each accounting key in the receipt means.
 ACCOUNTING_NOTES = {
     "other_spread": "Each term carries its component's part of the 1.2 multiplier, spreading 0.2 FCSUti in proportion to size, so a term gives what the threshold would lose without the component, with the band held fixed",
@@ -176,11 +188,15 @@ RUNS = {
 #: The main run's item-level rules and sample.
 MAIN_STEPS = ItemSteps()
 MAIN_SAMPLE = BlsSamplePolicy()
-#: Run name -> (deflator, item-level rules, sample policy).
+#: Run name -> (deflator, item-level rules, sample policy). Several of the
+#: rules and the sample are our readings or assumptions, so the names say
+#: how the runs are built, not whose method they follow.
 ITEM_RUNS = {
-    "fcsuti_bls_method": ("fcsuti", MAIN_STEPS, MAIN_SAMPLE),
-    "package_bls_method": ("package", MAIN_STEPS, MAIN_SAMPLE),
+    "fcsuti_item_level": ("fcsuti", MAIN_STEPS, MAIN_SAMPLE),
+    "package_item_level": ("package", MAIN_STEPS, MAIN_SAMPLE),
 }
+#: The main run, deflated by BLS's FCSUti index.
+MAIN_RUN = "fcsuti_item_level"
 #: The main run, deflated by BLS's FCSUti index, with one rule or sample
 #: choice changed: name -> (item-level rules, sample policy). A rule turned
 #: off lets its records fall to the next rule that matches.
@@ -259,6 +275,11 @@ _CURRENT = dataclasses.replace(
 #: One fixed path from the broad ``fcsuti`` run to the main run, deflated
 #: by BLS's FCSUti index: stage name -> (item-level rules, sample policy).
 #: Each stage adds one step to the one before; the last is the main run.
+#: Renters keep every utility but rented vacation homes' (``garner2021``)
+#: until ``current_residence``, which also switches ``renter_utilities``
+#: to the main run's ``current_only`` and turns on the former-home and
+#: other-property rules, so renters' owned-home (suffix 2) utilities leave
+#: there, not at ``cross_tenure``.
 CUMULATIVE = {
     "written_definition": (_WRITTEN, BlsSamplePolicy.package()),
     "home_equity": (
@@ -273,11 +294,14 @@ CUMULATIVE = {
     "sample": (_CURRENT, MAIN_SAMPLE),
     "food_at_home": (MAIN_STEPS, MAIN_SAMPLE),
 }
+#: The path's stages in order. The receipt is written with sorted keys, so
+#: it stores this list beside the stages.
+CUMULATIVE_ORDER = ("broad", *CUMULATIVE)
 #: The three thresholds each compact record holds.
 STAGES = ("without_home_internet", "without_in_kind", "with_in_kind")
 LIMITATIONS = [
     "BLS's band means come from its shares of its thresholds; BLS has published neither its code nor unit-level values",
-    "BLS's written definitions come from Garner and Munoz (2021) and, for home-equity loans and lines of credit, from Garner's 2019 and 2020 Brookings slides; BLS's current code may differ, and its thresholds also carry later refinements and corrections",
+    "BLS's written definitions come from Garner and Munoz (2021) and, for home-equity loans and lines of credit, from slide 40 of Garner's 2020 Brookings slides; BLS has not published the code behind its thresholds, which may differ from these sources and also carry later refinements and corrections",
     "BLS's slides name no UCCs for home-equity loans and lines of credit, so the definition runs remove the four the CE dictionary names: principal (UCCs 830203 and 880120) from owned-home principal and interest (UCCs 220313 and 880110) from shelter",
     "FMLI's vacation-home utility summaries leave out coal, wood and other fuels for vacation homes (UCCs 250913 and 250914), so the definition runs keep those fuels",
     "Removing imputed terms holds each band as it stands; the replication's own with-and-without runs show how far rank shifts move that",
@@ -285,13 +309,14 @@ LIMITATIONS = [
     "We count home internet as out-of-pocket spending in its own component, and no in-kind total, share or contribution includes it",
     "The archived replication excludes home internet, and the canonical forecast, nowcast and projections exclude it until the forecast is next rebuilt, which is a separate change",
     "We estimate imputation uncertainty from the implicate spread and sampling uncertainty in ce_replicate_uncertainty_2019_2025.json",
-    "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: outlays on a former home (OWNY 200), another rented unit, land or a business property leave shelter and, unless renter_utilities is garner2021, utilities; utilities a rent-free unit reports for a rented vacation property or a property neither owned nor rented count as its own home (our assumption)",
-    "We assume the estimation sample includes rent-free units (CUTENURE 5), with owners without mortgages for the tenure means, the group Census's SPM tables publish them with; student housing (CUTENURE 6) stays out, as Schild (2023) documents",
-    "We assume member roles define the unit: reference persons, spouses and unmarried partners count as adults at any age, and every other member under 18 counts as a child",
-    "Food at home on 2024Q2 and later files is 80 percent of UCC 790210, as BLS's SPM methods page states for its 2024 thresholds; adding UCC 190904 in full and keeping FMLI's food at home on earlier files are our assumptions",
+    "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), another rented unit, a property neither owned nor rented, land or a business property leave; renter_utilities garner2021 exempts renters' utilities alone from these rules, and owners' and rent-free units' such utilities leave under either setting",
+    "We assume a rent-free unit's own home carries the codes for a rented vacation property and for a property neither owned nor rented, so its utilities at WHATPROP 42 and 43 and its repair and maintenance records at CRMPROPI 99 count as its current home",
+    "We assume the estimation sample includes rent-free units (CUTENURE 5), with owners without mortgages for the tenure means, the group that holds them in Census's SPM tables ('Owner/no mortgage/rent free'); student housing (CUTENURE 6) stays out, as Schild (2023) documents, and the same passage also leaves rent-free units out, which we keep in, with the effect reported",
+    "We assume member roles set the adult and child counts: reference persons, spouses and unmarried partners count as adults at any age, every other member under 18 counts as a child, and a member with no age counts as an adult",
+    "BLS's SPM methods page describes food at home for its 2024 thresholds as 80 percent of UCC 790210 and names no quarters; applying that to 2024Q2 and later files, adding UCC 190904 in full and keeping FMLI's food at home on earlier files are our assumptions",
     "Items from the 2024Q2 housing section that carry no property code (UCCs 230143, 230144, 270906 and 270907) stay for every tenure (our assumption); the receipt reports their dollars",
-    "The rental-assistance imputation's paid rent includes rent for units other than the sample unit (RNT SAMP_UN 2), which the item-level runs remove from shelter",
-    "Leave-one-out effects let a rule's records fall to the next rule that matches, so each measures what that rule alone removes, and the effects need not add to the cumulative path's",
+    "The rental-assistance imputation's paid rent includes rent for rented units other than the unit the CE interviewed (RNT SAMP_UN 2), which the item-level runs remove from shelter",
+    "Leave-one-out effects let a rule's records fall to the next rule that matches, so each measures what that rule alone removes, and the effects need not add to the cumulative path's; turning current residence off drops every use of the property codes for codes 1-4, the current-home shield included, so that row measures the property-code rules as a whole",
 ]
 
 
@@ -547,6 +572,118 @@ def item_definition_check(
     }
 
 
+def all_rules_off_check(anchor: dict, broad: dict, target: int) -> float:
+    """The largest relative difference, over :data:`STAGES` and tenures,
+    between the item-level path with every rule off on the package's
+    sample (``anchor``) and the broad ``fcsuti`` run (``broad``), both
+    :func:`compact_record` results.
+
+    The cumulative path's first stage is measured against the broad run,
+    which a different code path builds, so any drift between the two paths
+    would land in that stage's effect.
+
+    Raises:
+        RuntimeError: Beyond :data:`ALL_OFF_TOLERANCE`.
+    """
+    return max(
+        largest_difference(
+            anchor[stage],
+            broad[stage],
+            f"{target} item-level path with every rule off at {stage}",
+            ALL_OFF_TOLERANCE,
+        )
+        for stage in STAGES
+    )
+
+
+#: UCCs that FMLI's vacation utility memos (``UTILOWN``, ``UTILRNT``) leave
+#: out and the item-level vacation rule removes: 250913 for owners, whose
+#: owned-vacation utilities leave, and 250914 for every unit.
+VACATION_FUELS = (250913, 250914)
+
+
+def written_stage_check(
+    stage: pd.DataFrame,
+    written: pd.DataFrame,
+    records: pd.DataFrame,
+    target: int,
+) -> dict:
+    """Largest unit gaps between the item-level path's
+    written-definition-plus-home-equity stage and ``fcsuti_bls_definition``.
+
+    ``stage`` and ``written`` are the two runs' expenditures, both on the
+    package's sample with BLS's FCSUti index, so each unit keeps its price
+    factor and scale. Each unit's shelter, food and home internet must
+    match, and its utilities must differ by exactly its records for
+    :data:`VACATION_FUELS`: UCC 250913 for owners (``CUTENURE`` 1-3) and
+    250914 for every unit.
+
+    Raises:
+        RuntimeError: If the samples differ, or a gap exceeds
+            :data:`UNIT_TOLERANCE` dollars.
+    """
+    keys = ["ce_year", "ce_quarter", "NEWID"]
+    units = stage[keys].to_numpy(dtype=np.int64)
+    if not np.array_equal(units, written[keys].to_numpy(dtype=np.int64)):
+        raise RuntimeError(
+            f"{target}: the written-definition stage changed the sample"
+        )
+    index = pd.MultiIndex.from_arrays(units.T)
+    ucc = records["UCC"].to_numpy()
+    amount = records["amount"].to_numpy(dtype=float)
+
+    def fuel(code: int) -> np.ndarray:
+        use = ucc == code
+        sums = (
+            pd.Series(
+                amount[use],
+                index=pd.MultiIndex.from_arrays(
+                    [records[c].to_numpy(dtype=np.int64)[use] for c in keys]
+                ),
+            )
+            .groupby(level=[0, 1, 2])
+            .sum()
+        )
+        return sums.reindex(index, fill_value=0.0).to_numpy(dtype=float)
+
+    owner = pd.to_numeric(stage["CUTENURE"]).isin(OWNER_CODES).to_numpy()
+    owned, rented = (fuel(code) for code in VACATION_FUELS)
+    factor = (
+        4.0
+        * written["inflation_factor"].to_numpy(dtype=float)
+        * (REFERENCE_RAW_SCALE / written["equiv_scale"]).to_numpy(dtype=float)
+    )
+    expected = {
+        "shelter": np.zeros(len(stage)),
+        "food": np.zeros(len(stage)),
+        "internet": np.zeros(len(stage)),
+        "utilities": (np.where(owner, owned, 0.0) + rented) * factor,
+    }
+    ours, theirs = unit_components(stage), unit_components(written)
+    errors = {
+        piece: float(
+            np.abs(
+                (theirs[piece] - ours[piece]).to_numpy() - expected[piece]
+            ).max(initial=0.0)
+        )
+        for piece in expected
+    }
+    if not all(
+        np.isfinite(e) and e <= UNIT_TOLERANCE for e in errors.values()
+    ):
+        raise RuntimeError(
+            f"{target}: the written-definition stage differs from "
+            f"fcsuti_bls_definition beyond UCCs 250913 and 250914 by {errors}"
+        )
+    return {
+        "largest_unit_error_dollars": errors,
+        "tolerance_dollars": UNIT_TOLERANCE,
+        "units": len(stage),
+        "units_with_250913_removed": int(((owned != 0) & owner).sum()),
+        "units_with_250914_removed": int((rented != 0).sum()),
+    }
+
+
 def gap_record(
     band: BandComponents, bls: BandComponents, published: dict
 ) -> dict:
@@ -636,8 +773,8 @@ def with_home_internet_bls(
     steps: ItemSteps,
     policy: BlsSamplePolicy,
 ):
-    """The item-level replication with home internet, on the BLS-method
-    sample."""
+    """The item-level replication with home internet, on the item-level
+    sample ``policy`` selects."""
     return add_home_internet(
         prepare_out_of_pocket_bls(
             frame, target, policy=policy, item_steps=steps, cpi_series=cpi
@@ -1118,6 +1255,7 @@ def main() -> None:
         for name, (steps, policy) in LEAVE_ONE_OUT.items()
     }
     cumulative = {
+        "order": list(CUMULATIVE_ORDER),
         "stages": {
             "broad": "the fcsuti run",
             **{
@@ -1131,6 +1269,7 @@ def main() -> None:
         "years": {},
     }
     item_checks_by_year, cumulative_gate = {}, {}
+    all_off_gap, written_checks = {}, {}
     for target in TARGETS:
         window_quarters = bls_quarter_window(target)
         base = item_base(target)
@@ -1163,7 +1302,7 @@ def main() -> None:
                 item_level=True,
             )
         main = compact_record(
-            prepared["fcsuti_bls_method"],
+            prepared[MAIN_RUN],
             target,
             imputation,
             config.implicates,
@@ -1191,20 +1330,45 @@ def main() -> None:
             imputation,
             config.implicates,
         )
-        stages = {"broad": previous}
-        for name, (steps, policy) in CUMULATIVE.items():
-            stage = compact_record(
+        off = ItemSteps.all_off()
+        all_off_gap[str(target)] = all_rules_off_check(
+            compact_record(
                 with_home_internet_bls(
-                    build_detailed_items(base, records, steps),
+                    build_detailed_items(base, records, off),
                     target,
                     fcsuti,
-                    steps,
-                    policy,
+                    off,
+                    BlsSamplePolicy.package(),
                 ),
                 target,
                 imputation,
                 config.implicates,
+            ),
+            previous,
+            target,
+        )
+        stages = {"broad": previous}
+        for name, (steps, policy) in CUMULATIVE.items():
+            prepared_stage = with_home_internet_bls(
+                build_detailed_items(base, records, steps),
+                target,
+                fcsuti,
+                steps,
+                policy,
             )
+            if name == "home_equity":
+                written_checks[str(target)] = written_stage_check(
+                    prepared_stage.expenditures,
+                    with_home_internet(
+                        window(target, True), target, fcsuti
+                    ).expenditures,
+                    records,
+                    target,
+                )
+            stage = compact_record(
+                prepared_stage, target, imputation, config.implicates
+            )
+            del prepared_stage
             stages[name] = {
                 **stage,
                 "effect_percent": effect_percent(stage, previous),
@@ -1333,7 +1497,7 @@ def main() -> None:
         },
         "definition_check": definition_checks,
         "item_level": {
-            "main_run": "fcsuti_bls_method",
+            "main_run": MAIN_RUN,
             "item_steps": MAIN_STEPS.to_dict(),
             "sample_policy": MAIN_SAMPLE.to_dict(),
             "definition_check": item_checks_by_year,
@@ -1343,6 +1507,12 @@ def main() -> None:
             "home_equity_stage_less_fcsuti_bls_definition_percent": (
                 cumulative_gate
             ),
+            "written_stage_check": written_checks,
+            "all_rules_off_check": {
+                "sample_policy": BlsSamplePolicy.package().to_dict(),
+                "largest_relative_difference_from_fcsuti": all_off_gap,
+                "tolerance": ALL_OFF_TOLERANCE,
+            },
         },
         "accountings": ACCOUNTING_NOTES,
         "bls": {
