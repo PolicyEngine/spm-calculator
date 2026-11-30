@@ -40,6 +40,9 @@ COMPONENTS_RECEIPT = (
     ROOT
     / "spm_calculator/data/current/ce_inkind_bls_components_2019_2025.json"
 )
+REPLICATION_RECEIPT = (
+    ROOT / "spm_calculator/data/current/ce_inkind_replication_2019_2025.json"
+)
 UNCERTAINTY_RECEIPT = (
     ROOT
     / "spm_calculator/data/current/ce_replicate_uncertainty_2019_2025.json"
@@ -54,6 +57,17 @@ RULES = (
     "former_home",
     "other_property",
 )
+
+
+#: The fields that hold an assumption about property codes: the default and
+#: its alternative.
+CODE_FIELDS = {
+    "rent_free_vacation": items.RENT_FREE_VACATION_RULES,
+    "rent_free_unowned": items.RENT_FREE_UNOWNED_RULES,
+    "insurance_precedence": items.INSURANCE_PRECEDENCES,
+    "unresolved_property": items.UNRESOLVED_PROPERTY_RULES,
+    "no_property_code": items.NO_PROPERTY_CODE_RULES,
+}
 
 
 # --- Sets and switches ----------------------------------------------------
@@ -104,6 +118,15 @@ def test_steps_validate_and_name_the_main_run():
         ItemSteps(food_at_home="sometimes")
     with pytest.raises(TypeError):
         ItemSteps(pay=1)
+    # Each property-code assumption has one alternative, and no default
+    # but the first.
+    for field, allowed in CODE_FIELDS.items():
+        assert getattr(main, field) == allowed[0]
+        assert getattr(off, field) == allowed[0]
+        assert getattr(written, field) == allowed[0]
+        assert ItemSteps(**{field: allowed[1]}).to_dict()[field] == allowed[1]
+        with pytest.raises(ValueError, match=field):
+            ItemSteps(**{field: "other"})
 
 
 # --- Loader on a hand-built bundle ---------------------------------------
@@ -125,7 +148,7 @@ RECORDS = [
     (2, 4, 1, "UTC", 260114, 10.0),  # rented vacation property
     (3, 1, 1, "UTC", 260111, 40.0),  # not owned or rented
     (3, 2, 1, "UTC", 260114, 12.0),  # rented vacation property
-    (3, 3, 1, "MIS", 800710, 600.0),  # rent as pay
+    (3, 3, 1, "RNT", 800710, 600.0),  # rent as pay
 ]
 #: Each unit's FMLI leaves, summed by hand.
 LEAVES = {
@@ -200,7 +223,7 @@ def expn_tables() -> dict[str, pd.DataFrame]:
             ],
             ["WHATPROP"],
         ),
-        "rnt": table([(1, 4, 1, 2), (2, 1, 1, 1)], ["SAMP_UN"]),
+        "rnt": table([(1, 4, 1, 2), (2, 1, 1, 1), (3, 3, 1, 1)], ["SAMP_UN"]),
         "mor": table([(1, 8, 1, 100)], ["OWNYF"]),
         "hel": table([(1, 9, 1, 100)], ["OWNYG"]),
         "oph": table([], ["OWNYH"]),
@@ -241,7 +264,17 @@ def test_loader_reproduces_and_classifies_the_hand_bundle(tmp_path):
     fmli = hand_bundle(tmp_path)
     records, check = load_detailed_items(fmli)
     assert check["largest_unit_gap_dollars"]["SHELT"] == 0.0
-    assert all(link["unlinked"] == 0 for link in check["links"].values())
+    assert check["linked_records"] == {
+        "RNT": 3,
+        "UTC": 7,
+        "OPB": 2,
+        "OPF": 2,
+    }
+    assert check["shelter_and_utility_records_outside_expn_sections"] == {
+        "OTHLOD": {"records": 1, "dollars": 70.0}
+    }
+    # Only a policy covering several properties has two classes.
+    assert (records["expn_class"] == records["expn_class_least"]).all()
     # Principal is stored as a negative cost; the loader records an outlay.
     principal = (records["NEWID"] == 1) & (records["UCC"] == 830203)
     assert records.loc[principal, "amount"].tolist() == [90.0]
@@ -264,12 +297,12 @@ def test_main_rules_on_the_hand_bundle(tmp_path):
     # unit's rent, trip lodging and home equity go.
     np.testing.assert_allclose(kept(out, "SHELT"), [300.0, 900.0, 0.0])
     np.testing.assert_allclose(kept(out, "EMRTPNO"), [0.0, 0.0, 0.0])
-    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 52.0])
+    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 40.0])
     np.testing.assert_allclose(kept(out, "FOOD"), [0.0, 0.0, 0.0])
     assert out["item_removed_cross_tenure"].tolist() == [400.0, 25.0, 0.0]
     assert out["item_removed_former_home"].tolist() == [50.0, 0.0, 0.0]
     assert out["item_removed_home_equity"].tolist() == [105.0, 0.0, 0.0]
-    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 0.0]
+    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 12.0]
     assert out["item_removed_pay"].tolist() == [20.0, 0.0, 600.0]
     # Renters keep every utility but rented vacation homes' under
     # Garner and Munoz's reading.
@@ -278,7 +311,32 @@ def test_main_rules_on_the_hand_bundle(tmp_path):
         records,
         dataclasses.replace(ItemSteps(), renter_utilities="garner2021"),
     )
-    np.testing.assert_allclose(kept(garner, "UTIL"), [100.0, 105.0, 52.0])
+    np.testing.assert_allclose(kept(garner, "UTIL"), [100.0, 105.0, 40.0])
+
+
+def test_rent_free_code_switches_on_the_hand_bundle(tmp_path):
+    """A rent-free unit's utilities coded as a rented vacation property (42)
+    leave and those coded as neither owned nor rented (43) stay; each has
+    its own switch, with the unit still in the sample."""
+    fmli = hand_bundle(tmp_path)
+    records, _ = load_detailed_items(fmli)
+    frame = fmli.copy()
+    frame.attrs = {}
+
+    def build(**changes):
+        steps = dataclasses.replace(ItemSteps(), **changes)
+        return build_detailed_items(frame, records, steps)
+
+    for current_residence in (True, False):
+        out = build(
+            current_residence=current_residence, rent_free_vacation="current"
+        )
+        np.testing.assert_allclose(kept(out, "UTIL")[2], 52.0)
+        assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 0.0]
+    out = build(rent_free_unowned="other_property")
+    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 0.0])
+    assert out["item_removed_other_property"].tolist() == [0.0, 0.0, 40.0]
+    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 12.0]
 
 
 #: Records that reach the property-code rules: a vacation-home property tax
@@ -338,12 +396,12 @@ def test_property_codes_reach_vacation_and_other_property(tmp_path):
     # The vacation-home property tax leaves by its property code alone,
     # the land tax and the renter's rent for another unit as other
     # property, and the shield keeps the owner's rent for its own unit.
-    assert out["item_removed_vacation"].tolist() == [75.0, 10.0, 0.0]
+    assert out["item_removed_vacation"].tolist() == [75.0, 10.0, 12.0]
     assert out["item_removed_other_property"].tolist() == [80.0, 200.0, 0.0]
     assert out["item_removed_cross_tenure"].tolist() == [400.0, 25.0, 0.0]
     assert out["item_removed_former_home"].tolist() == [50.0, 0.0, 0.0]
     np.testing.assert_allclose(kept(out, "SHELT"), [360.0, 900.0, 0.0])
-    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 52.0])
+    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 40.0])
 
 
 def test_current_residence_off_drops_property_codes_for_codes_1_to_4(
@@ -362,11 +420,11 @@ def test_current_residence_off_drops_property_codes_for_codes_1_to_4(
     assert out["item_removed_other_property"].tolist() == [0.0, 0.0, 0.0]
     # Vacation and cross-tenure by UCC only: the owner's rent for its own
     # unit loses the shield and leaves as cross-tenure.
-    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 0.0]
+    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 12.0]
     assert out["item_removed_cross_tenure"].tolist() == [460.0, 25.0, 0.0]
     np.testing.assert_allclose(kept(out, "SHELT"), [475.0, 1100.0, 0.0])
-    # The rent-free unit keeps its rented-vacation-coded utility.
-    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 52.0])
+    # The rent-free unit's rented-vacation utility leaves by its UCC.
+    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 40.0])
 
 
 @settings(max_examples=40, deadline=None)
@@ -379,12 +437,9 @@ def test_current_residence_off_ignores_codes_1_to_4_property_codes(seed, data):
     tenure = frame.set_index("NEWID").loc[records["NEWID"], "CUTENURE"]
     tenure = tenure.to_numpy(dtype=float)
     coded = tag_records(records, tenure, steps)
+    none = np.full(len(records), CLASS["none"], dtype=np.int8)
     blind = tag_records(
-        records.assign(
-            expn_class=np.full(len(records), CLASS["none"], dtype=np.int8)
-        ),
-        tenure,
-        steps,
+        records.assign(expn_class=none, expn_class_least=none), tenure, steps
     )
     paying = tenure != 5
     assert (coded[paying] == blind[paying]).all()
@@ -403,13 +458,134 @@ def test_every_rule_off_reproduces_fmli_exactly(tmp_path):
         assert (out[column] == 0).all()
 
 
+#: A UCC no set holds, on MTBI records the loader must not skip quietly.
+MISSED_UCC = 220299
+
+
 def test_a_ucc_the_sets_miss_stops_the_loader(tmp_path):
+    """An MTBI record of a UCC no set holds, in FMLI's property taxes."""
+    assert all(
+        MISSED_UCC not in uccs
+        for table in LEAF_UCCS.values()
+        for uccs in table.values()
+    )
     fmli = hand_fmli()
-    fmli.loc[0, "PROPTXCQ"] += 5.0
-    fmli.loc[0, "OWNDWECQ"] += 5.0
-    fmli.loc[0, "SHELTCQ"] += 5.0
+    for column in ("PROPTXCQ", "OWNDWECQ", "SHELTCQ"):
+        fmli.loc[0, column] += 5.0
+    missed = [(1, 30, 1, "OPB", MISSED_UCC, 5.0)]
     with pytest.raises(ValueError, match="miss FMLI summaries"):
-        load_detailed_items(hand_bundle(tmp_path, fmli=fmli))
+        load_detailed_items(
+            hand_bundle(tmp_path, fmli=fmli, records=RECORDS + missed)
+        )
+
+
+def test_reproduction_cannot_show_a_missed_ucc_that_nets_to_zero(tmp_path):
+    """The check's stated limit: it compares sums per unit, so a missed UCC
+    whose records net to zero in every unit passes it."""
+    missed = [
+        (1, 30, 1, "OPB", MISSED_UCC, 100.0),
+        (1, 31, 1, "OPB", MISSED_UCC, -100.0),
+    ]
+    fmli = hand_bundle(tmp_path, records=RECORDS + missed)
+    records, check = load_detailed_items(fmli)
+    assert MISSED_UCC not in records["UCC"].to_numpy()
+    assert check["largest_unit_gap_dollars"]["SHELT"] == 0.0
+
+
+#: One record each from the sections the hand bundle leaves empty, linked
+#: to its EXPN row: mortgage principal and interest, a repair, insurance.
+SECTION_RECORDS = {
+    "OPH": (1, 40, 1, "OPH", 220313, 11.0),
+    "OPI": (1, 41, 1, "OPI", 220901, 12.0),
+    "OPD": (1, 42, 1, "OPD", 210901, 13.0),
+    "CRB": (1, 43, 1, "CRB", 230112, 14.0),
+    "INB": (1, 44, 1, "INB", 220121, 16.0),
+}
+SECTION_ROWS = {
+    "oph": [(20193, 1, 40, 1, 100)],
+    "opi": [(20193, 1, 41, 1, 100)],
+    "opd": [(20193, 1, 42, 1, 100)],
+    "crb": [(20193, 1, 43, 1, 1)],
+    "inb": [(20193, 1, 44, 1, 1, 3, "", "", "", "", 1)],
+}
+
+
+def section_bundle(tmp_path, rows=SECTION_ROWS):
+    """The hand bundle plus :data:`SECTION_RECORDS` on unit 1."""
+    expn = expn_tables()
+    for stem, values in rows.items():
+        expn[stem] = pd.DataFrame(values, columns=expn[stem].columns)
+    leaves = {newid: dict(values) for newid, values in LEAVES.items()}
+    leaves[1]["MRTINT"] += 11.0
+    leaves[1]["MRPINS"] = 12.0 + 13.0 + 14.0 + 16.0
+    return hand_bundle(
+        tmp_path,
+        fmli=hand_fmli(leaves=leaves),
+        expn=expn,
+        records=RECORDS + list(SECTION_RECORDS.values()),
+    )
+
+
+def test_every_section_links_and_classifies(tmp_path):
+    records, check = load_detailed_items(section_bundle(tmp_path))
+    assert set(check["linked_records"]) == {"RNT", "UTC", "OPB", "OPF"} | set(
+        SECTION_RECORDS
+    )
+    policy = records.loc[records["UCC"] == 220121]
+    assert policy["expn_class"].tolist() == [CLASS["current"]]
+    assert policy["expn_class_least"].tolist() == [CLASS["vacation"]]
+    others = records.loc[records["UCC"] != 220121]
+    assert (others["expn_class"] == others["expn_class_least"]).all()
+
+
+def test_insurance_precedence_picks_the_policys_property(tmp_path):
+    """A policy on the current home and a vacation home stays; the other
+    precedence takes it out with the vacation home."""
+    fmli = section_bundle(tmp_path)
+    records, _ = load_detailed_items(fmli)
+    frame = fmli.copy()
+    frame.attrs = {}
+    main = build_detailed_items(frame, records, ItemSteps())
+    least = build_detailed_items(
+        frame, records, ItemSteps(insurance_precedence="least_current")
+    )
+    np.testing.assert_allclose(
+        kept(main, "SHELT") - kept(least, "SHELT"), [16.0, 0.0, 0.0]
+    )
+    np.testing.assert_allclose(
+        least["item_removed_vacation"] - main["item_removed_vacation"],
+        [16.0, 0.0, 0.0],
+    )
+
+
+def test_unresolved_property_switch(tmp_path):
+    """A repair on property 5, which no owned-property row lists, has no
+    property class: it stays, or leaves with other property."""
+    rows = {**SECTION_ROWS, "crb": [(20193, 1, 43, 1, 5)]}
+    fmli = section_bundle(tmp_path, rows=rows)
+    records, _ = load_detailed_items(fmli)
+    repair = records.loc[records["UCC"] == 230112, "expn_class"]
+    assert repair.tolist() == [CLASS["unknown"]]
+    frame = fmli.copy()
+    frame.attrs = {}
+    main = build_detailed_items(frame, records, ItemSteps())
+    drop = build_detailed_items(
+        frame, records, ItemSteps(unresolved_property="drop")
+    )
+    assert main["item_unclassified_kept"].tolist() == [14.0, 0.0, 0.0]
+    assert drop["item_unclassified_kept"].tolist() == [0.0, 0.0, 0.0]
+    assert main["item_removed_other_property"].tolist() == [0.0, 0.0, 0.0]
+    assert drop["item_removed_other_property"].tolist() == [14.0, 0.0, 0.0]
+    np.testing.assert_allclose(
+        kept(main, "SHELT") - kept(drop, "SHELT"), [14.0, 0.0, 0.0]
+    )
+
+
+@pytest.mark.parametrize("section", sorted(SECTION_RECORDS))
+def test_an_unlinked_record_stops_the_loader(tmp_path, section):
+    rows = {k: v for k, v in SECTION_ROWS.items() if k != section.lower()}
+    with pytest.raises(ValueError, match=f"1 {section} records do not link"):
+        load_detailed_items(section_bundle(tmp_path, rows=rows))
 
 
 def test_an_unlinked_utility_record_stops_the_loader(tmp_path):
@@ -424,6 +600,50 @@ def test_a_code_outside_the_dictionary_stops_the_loader(tmp_path):
     expn["rnt"].loc[0, "SAMP_UN"] = 7
     with pytest.raises(ValueError, match="not in the dictionary"):
         load_detailed_items(hand_bundle(tmp_path, expn=expn))
+
+
+@pytest.mark.parametrize(
+    "stem, column",
+    [("opb", "OWNYB"), ("utc", "WHATPROP"), ("rnt", "SAMP_UN")]
+    + [("mor", "OWNYF"), ("crb", "CRMPROPI"), ("inb", "INSPRPY2")],
+)
+def test_a_malformed_code_stops_the_loader(tmp_path, stem, column):
+    """A nonblank code that isn't a number, such as a letter O for a zero,
+    stops the loader rather than reading as missing."""
+    tables = {**expn_tables()}
+    for name, rows in SECTION_ROWS.items():
+        tables[name] = pd.DataFrame(rows, columns=tables[name].columns)
+    table = tables[stem].astype(object)
+    table.loc[0, column] = "3O"
+    tables[stem] = table
+    with pytest.raises(ValueError, match="3O.*not in the dictionary"):
+        load_detailed_items(hand_bundle(tmp_path, expn=tables))
+
+
+def test_a_blank_code_reads_as_no_property(tmp_path):
+    expn = expn_tables()
+    for blank in (".", " "):
+        table = expn["utc"].astype(object)
+        table.loc[0, "WHATPROP"] = blank
+        records, _ = load_detailed_items(
+            hand_bundle(tmp_path, expn={**expn, "utc": table})
+        )
+        electricity = records.loc[records["UCC"] == 260112, "expn_class"]
+        assert CLASS["unknown"] in set(electricity)
+
+
+def test_a_shelter_record_from_an_unexpected_section_stops_the_loader(
+    tmp_path,
+):
+    """A property tax from a section no set names has no known property
+    code, whether or not its dollars reproduce."""
+    moved = [
+        (*r[:3], "ZZZ", *r[4:]) if r[4] == 220211 and r[1] == 3 else r
+        for r in RECORDS
+    ]
+    assert moved != RECORDS
+    with pytest.raises(ValueError, match="ZZZ"):
+        load_detailed_items(hand_bundle(tmp_path, records=moved))
 
 
 def test_a_quarter_outside_the_checked_sets_stops_the_loader(tmp_path):
@@ -477,6 +697,7 @@ def synthetic(
                     leaf,
                     cost,
                     int(rng.integers(len(EXPN_CLASSES))),
+                    int(rng.integers(len(EXPN_CLASSES))),
                 )
             )
     records = pd.DataFrame(
@@ -489,10 +710,12 @@ def synthetic(
             "leaf",
             "amount",
             "expn_class",
+            "expn_class_least",
         ],
     )
     records["leaf"] = pd.Categorical(records["leaf"], categories=items.LEAVES)
-    records["expn_class"] = records["expn_class"].astype(np.int8)
+    for column in ("expn_class", "expn_class_least"):
+        records[column] = records[column].astype(np.int8)
     totals = (
         records.groupby(["NEWID", "leaf"], observed=True)["amount"]
         .sum()
@@ -571,6 +794,12 @@ def synthetic(
     return frame, records
 
 
+def dollars(frame, records, use) -> np.ndarray:
+    """Each unit's dollars over the records ``use`` selects."""
+    sums = records.loc[use].groupby("NEWID")["amount"].sum()
+    return sums.reindex(frame["NEWID"], fill_value=0.0).to_numpy()
+
+
 def steps_strategy():
     return st.builds(
         ItemSteps,
@@ -584,6 +813,22 @@ def steps_strategy():
         other_property=st.booleans(),
         renter_utilities=st.sampled_from(items.RENTER_UTILITY_RULES),
         food_at_home=st.sampled_from(items.FOOD_AT_HOME_RULES),
+        **{
+            field: st.sampled_from(allowed)
+            for field, allowed in CODE_FIELDS.items()
+        },
+    )
+
+
+def threshold_food(frame: pd.DataFrame) -> np.ndarray:
+    """Each unit's food as the threshold reads it: 80 percent of ``GROCER``
+    plus ``FDAWAY`` where ``GROCER`` has data, else ``FOOD``."""
+    grocer = frame[list(pair("GROCER"))].notna().any(axis=1).to_numpy()
+    return np.where(
+        grocer,
+        items.FOOD_AT_HOME_GROCERY_SHARE * kept(frame, "GROCER")
+        + kept(frame, "FDAWAY"),
+        kept(frame, "FOOD"),
     )
 
 
@@ -621,6 +866,21 @@ def test_kept_and_removed_dollars_conserve_each_unit(seed, steps):
         out["item_removed_from_food"],
         atol=1e-6,
     )
+    np.testing.assert_allclose(
+        threshold_food(frame) - threshold_food(out),
+        out["item_removed_from_food"] - out["item_food_at_home_change"],
+        atol=1e-6,
+    )
+    # The removal columns hold what the records hold, unit by unit.
+    tenure = frame.set_index("NEWID").loc[records["NEWID"], "CUTENURE"]
+    reason = tag_records(records, tenure.to_numpy(dtype=float), steps)
+    assert dollars(frame, records, reason > 0) == pytest.approx(
+        sum(out[c] for c in items.REMOVED_COLUMNS).to_numpy(), abs=1e-6
+    )
+    for code, rule in enumerate(REASONS[1:], start=1):
+        assert dollars(frame, records, reason == code) == pytest.approx(
+            out[f"item_removed_{rule}"].to_numpy(), abs=1e-6
+        )
     by_reason = sum(out[c] for c in items.REMOVED_COLUMNS)
     by_component = sum(out[c] for c in items.COMPONENT_REMOVED_COLUMNS)
     np.testing.assert_allclose(by_reason, by_component, atol=1e-6)
@@ -786,48 +1046,111 @@ def test_grocery_only_rule_drops_190904_from_2023q2(seed):
     )
 
 
-def test_rent_free_units_keep_their_own_home_utilities():
+def tagged(rows, steps=ItemSteps()) -> list[str]:
+    """Reasons for hand records, each (UCC, leaf, class, CUTENURE)."""
+    classes = np.array([CLASS[row[2]] for row in rows], dtype=np.int8)
     records = pd.DataFrame(
         {
-            "UCC": [260114, 260114, 260111],
-            "leaf": pd.Categorical(["ELCTRC"] * 3, categories=items.LEAVES),
-            "expn_class": np.array(
-                [
-                    CLASS["rented_vacation"],
-                    CLASS["rented_vacation"],
-                    CLASS["not_owned_or_rented"],
-                ],
-                dtype=np.int8,
+            "UCC": [row[0] for row in rows],
+            "leaf": pd.Categorical(
+                [row[1] for row in rows], categories=items.LEAVES
             ),
+            "expn_class": classes,
+            "expn_class_least": classes,
         }
     )
-    # The rent-free override and shield hold with the current-residence
-    # rule on or off.
+    tenure = np.array([row[3] for row in rows], dtype=float)
+    return [REASONS[code] for code in tag_records(records, tenure, steps)]
+
+
+def test_rent_free_units_property_codes():
+    coded = [
+        (260114, "ELCTRC", "rented_vacation", 5),
+        (260114, "ELCTRC", "rented_vacation", 1),
+        (260111, "ELCTRC", "not_owned_or_rented", 5),
+    ]
+    # With the current-residence rule on or off, a rent-free unit's rented
+    # vacation home leaves and its 43-coded utility stays; its own switch
+    # keeps the former.
     for current in (True, False):
         steps = dataclasses.replace(ItemSteps(), current_residence=current)
-        reasons = tag_records(records, np.array([5.0, 1.0, 5.0]), steps)
-        assert list(reasons) == [0, REASONS.index("vacation"), 0]
+        assert tagged(coded, steps) == ["vacation", "vacation", "kept"]
+        steps = dataclasses.replace(steps, rent_free_vacation="current")
+        assert tagged(coded, steps) == ["kept", "vacation", "kept"]
     # A repair record coded for a property neither owned nor rented
     # (CRMPROPI 99) is a rent-free unit's own home, and another property
-    # for an owner.
-    repair = pd.DataFrame(
-        {
-            "UCC": [230112, 230112],
-            "leaf": pd.Categorical(["MRPINS"] * 2, categories=items.LEAVES),
-            "expn_class": np.array(
-                [CLASS["not_owned_or_rented"]] * 2, dtype=np.int8
-            ),
-        }
-    )
-    reasons = tag_records(repair, np.array([5.0, 1.0]), ItemSteps())
-    assert list(reasons) == [0, REASONS.index("other_property")]
+    # for an owner; its switch makes it another property for both.
+    repair = [(230112, "MRPINS", "not_owned_or_rented", t) for t in (5, 1)]
+    assert tagged(repair) == ["kept", "other_property"]
+    other = ItemSteps(rent_free_unowned="other_property")
+    assert tagged(repair, other) == ["other_property"] * 2
     # Cross-tenure rules never reach rent-free units.
-    owner_coded = records.assign(
-        UCC=[260112, 260112, 260112],
-        expn_class=np.array([CLASS["unknown"]] * 3, dtype=np.int8),
-    )
-    reasons = tag_records(owner_coded, np.array([5.0, 4.0, 1.0]), ItemSteps())
-    assert list(reasons) == [0, REASONS.index("cross_tenure"), 0]
+    owner_coded = [(260112, "ELCTRC", "unknown", t) for t in (5, 4, 1)]
+    assert tagged(owner_coded) == ["kept", "cross_tenure", "kept"]
+
+
+def test_rent_free_switches_reach_only_rent_free_units():
+    rows = [
+        (ucc, leaf, name, tenure)
+        for ucc, leaf in ((260114, "ELCTRC"), (230112, "MRPINS"))
+        for name in EXPN_CLASSES
+        for tenure in (1, 2, 4, 5)
+    ]
+    main = tagged(rows)
+    for field in ("rent_free_vacation", "rent_free_unowned"):
+        changed = tagged(rows, ItemSteps(**{field: CODE_FIELDS[field][1]}))
+        moved = [r for r, a, b in zip(rows, main, changed) if a != b]
+        assert moved and all(row[3] == 5 for row in moved)
+
+
+def test_no_property_code_switch_applies_the_cross_tenure_rule():
+    rows = [
+        (ucc, leaf, "none", tenure)
+        for ucc, leaf in (
+            (230144, "RNTXRP"),  # renters' repairs
+            (230143, "MRPINS"),  # owners' repairs
+            (270906, "WATRPS"),
+            (270907, "WATRPS"),
+        )
+        for tenure in (1, 4, 5)
+    ]
+    assert tagged(rows) == ["kept"] * len(rows)
+    changed = tagged(rows, ItemSteps(no_property_code="cross_tenure"))
+    assert dict(zip([row[0::3] for row in rows], changed)) == {
+        (230144, 1): "cross_tenure",
+        (230144, 4): "kept",
+        (230144, 5): "kept",
+        (230143, 1): "kept",
+        (230143, 4): "cross_tenure",
+        (230143, 5): "kept",
+        (270906, 1): "cross_tenure",  # septic tank cleaning (renter)
+        (270906, 4): "kept",
+        (270906, 5): "kept",
+        (270907, 1): "kept",  # septic tank cleaning (owner)
+        (270907, 4): "cross_tenure",
+        (270907, 5): "kept",
+    }
+
+
+def test_an_unresolved_reference_leaves_only_under_the_property_code_rules():
+    rows = [
+        (220211, "PROPTX", "unknown", 1),
+        (220211, "PROPTX", "none", 1),
+        (260111, "ELCTRC", "unknown", 5),
+        (800710, "RNTAPY", "unknown", 4),
+    ]
+    main = ["kept", "kept", "kept", "pay"]
+    assert tagged(rows) == main
+    drop = ItemSteps(unresolved_property="drop")
+    # A record with no property reference ("none") is not unresolved.
+    assert tagged(rows, drop) == [
+        "other_property",
+        "kept",
+        "other_property",
+        "pay",
+    ]
+    off = dataclasses.replace(drop, current_residence=False)
+    assert tagged(rows, off) == main
 
 
 def test_build_rejects_records_for_units_it_lacks():
@@ -835,6 +1158,102 @@ def test_build_rejects_records_for_units_it_lacks():
     lacking = frame.loc[frame["NEWID"] != records["NEWID"].iloc[0]]
     with pytest.raises(ValueError, match="not in the frame"):
         build_detailed_items(lacking, records, ItemSteps())
+
+
+# --- The comparison script's gates ---------------------------------------
+@settings(max_examples=40, deadline=None)
+@given(st.integers(0, 2**32 - 1), steps_strategy())
+def test_the_definition_gate_sums_the_removed_records(seed, steps):
+    """The gate's own sums over the removed records match the columns the
+    build reports, so the gate does not check the build against itself."""
+    from scripts.compare_ce_inkind_bls_shares import (
+        removed_dollars,
+        unit_index,
+    )
+
+    frame, records = synthetic(seed)
+    out = build_detailed_items(frame, records, steps)
+    removed = removed_dollars(frame, records, steps, unit_index(frame))
+    for piece, values in removed.items():
+        np.testing.assert_allclose(
+            values, out[f"item_removed_from_{piece}"], atol=1e-6
+        )
+
+
+def test_the_written_gate_reads_each_units_own_residuals():
+    from scripts.compare_ce_inkind_bls_shares import (
+        RESIDUAL_SUMMARIES,
+        summary_residuals,
+        unit_index,
+    )
+
+    frame, records = synthetic(3)
+    index = unit_index(frame)
+    for values in summary_residuals(frame, records, index).values():
+        np.testing.assert_allclose(values, 0.0, atol=1e-9)
+    for piece, summaries in RESIDUAL_SUMMARIES.items():
+        for name in summaries:
+            moved = frame.copy()
+            moved.loc[4, pair(name)[1]] += 0.003
+            residuals = summary_residuals(moved, records, index)
+            expected = np.zeros(len(frame))
+            expected[4] = 0.003
+            np.testing.assert_allclose(residuals[piece], expected, atol=1e-9)
+            for other in set(RESIDUAL_SUMMARIES) - {piece}:
+                np.testing.assert_allclose(residuals[other], 0.0, atol=1e-9)
+
+
+def test_the_all_off_gate_compares_every_implicate():
+    """Errors that cancel in the mean over implicates still stop the run."""
+    from scripts.compare_ce_inkind_bls_shares import (
+        STAGES,
+        all_rules_off_check,
+    )
+    from spm_calculator.ce_bls_shares import TENURES
+
+    def record(*draws):
+        return {stage: {t: 100.0 for t in TENURES} for stage in STAGES} | {
+            "with_in_kind_by_implicate": [
+                {t: draw for t in TENURES} for draw in draws
+            ]
+        }
+
+    same = record(99.0, 101.0)
+    assert all_rules_off_check(same, record(99.0, 101.0), 2024) == 0.0
+    with pytest.raises(RuntimeError, match="implicate 0"):
+        all_rules_off_check(same, record(98.0, 102.0), 2024)
+    with pytest.raises(RuntimeError, match="implicate counts"):
+        all_rules_off_check(same, record(99.0), 2024)
+
+
+def test_the_grocery_gate_needs_all_four_quarters():
+    from scripts.compare_ce_inkind_bls_shares import (
+        GROCERY_QUARTERS,
+        grocery_allocation_check,
+    )
+
+    checks = {
+        q: {"grocery_allocation_gap_dollars": 0.004, "units": 10}
+        for q in GROCERY_QUARTERS
+    }
+    later = {(2024, 2): {"grocery_allocation_gap_dollars": None, "units": 9}}
+    record = grocery_allocation_check({**checks, **later})
+    assert record["quarters"] == ["2023Q2", "2023Q3", "2023Q4", "2024Q1"]
+    assert record["units"] == 40
+    for quarter in GROCERY_QUARTERS:
+        partial = {q: c for q, c in checks.items() if q != quarter}
+        with pytest.raises(RuntimeError, match="grocery check covers"):
+            grocery_allocation_check(partial)
+    with pytest.raises(RuntimeError, match="lacks the grocery check"):
+        grocery_allocation_check(
+            {
+                **checks,
+                (2024, 1): {
+                    "grocery_allocation_gap_dollars": None,
+                    "units": 10,
+                },
+            }
+        )
 
 
 # --- Committed receipts ---------------------------------------------------
@@ -854,6 +1273,10 @@ def test_components_receipt_holds_the_item_level_runs():
 
     receipt = json.loads(COMPONENTS_RECEIPT.read_text())
     assert receipt["schema_version"] == 5
+    bundles = receipt["inputs"]["ce_bundles"]
+    assert bundles and all(len(b["sha256"]) == 64 for b in bundles.values())
+    replication = json.loads(REPLICATION_RECEIPT.read_text())
+    assert bundles == replication["ce_bundles"]
     for path in (
         "spm_calculator/ce_detailed_items.py",
         "spm_calculator/ce_bls_sample.py",
@@ -892,11 +1315,31 @@ def test_components_receipt_holds_the_item_level_runs():
     for year, check in item["definition_check"].items():
         assert max(check["largest_unit_error_dollars"].values()) <= 1e-6
         assert check["mtbi_items"]["largest_unit_gap_dollars"] <= 0.005
-        for section in items.FULLY_LINKED:
-            assert check["mtbi_items"]["links"][section]["unlinked"] == 0
+        mtbi = check["mtbi_items"]
+        assert set(mtbi["linked_records"]) <= set(items.EXPN_SECTIONS)
+        assert set(
+            mtbi["shelter_and_utility_records_outside_expn_sections"]
+        ) <= set(items.SHELTER_LEAVES + items.UTILITY_LEAVES)
+        roles = check["member_roles"]
+        # No code-3 unit in any pooled quarter, so leaving code 3 out moves
+        # nothing.
+        assert roles["code_3_units"] == 0
+        assert roles["code_3_units_with_children_fmli"] == 0
+        assert roles["code_3_units_with_children_by_role"] == 0
         written = item["written_stage_check"][year]
         assert written["tolerance_dollars"] == UNIT_TOLERANCE
-        assert written["residual_summaries"] == RESIDUAL_SUMMARIES
+        assert written["residual_summaries"] == {
+            piece: list(names) for piece, names in RESIDUAL_SUMMARIES.items()
+        }
+        for piece, residual in written[
+            "largest_unit_residual_dollars"
+        ].items():
+            assert (
+                0
+                <= residual
+                <= items.REPRODUCTION_TOLERANCE
+                * len(RESIDUAL_SUMMARIES[piece])
+            )
         # Every unit sits within its bound: home internet exactly, the other
         # components within their reproduction residuals.
         assert (
@@ -949,6 +1392,10 @@ def test_uncertainty_receipt_holds_the_item_level_runs():
 
     receipt = json.loads(UNCERTAINTY_RECEIPT.read_text())
     assert receipt["schema_version"] == 5
+    components = json.loads(COMPONENTS_RECEIPT.read_text())
+    assert (
+        receipt["inputs"]["ce_bundles"] == components["inputs"]["ce_bundles"]
+    )
     assert set(ITEM_RUNS) <= set(receipt["runs"])
     check = receipt["checks"]["item_level_runs"]
     assert check["runs"] == list(ITEM_RUNS)

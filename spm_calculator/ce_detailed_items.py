@@ -10,6 +10,8 @@ FCSUti from them unchanged.
 
 Each quarter's records must first reproduce every FMLI summary they sum, to
 :data:`REPRODUCTION_TOLERANCE` dollars per unit, with the UCC sets below.
+Those sums can't show a UCC the sets miss whose records net to zero in every
+unit, or one no FMLI summary sums.
 The sets follow the CE PUMD dictionary's formulas
 (https://www.bls.gov/cex/pumd/ce-pumd-interview-diary-dictionary.xlsx) as
 the 2014Q2-2025Q1 files implement them; three vintages differ:
@@ -57,11 +59,12 @@ property codes for codes 1-4: no record leaves for its code and none is
 shielded, so the UCC rules alone apply.
 
 For rent-free units (``CUTENURE`` 5) the shield applies whatever
-``current_residence`` says, and records coded for a rented vacation
-property or a property neither owned nor rented count as the current
-home: utilities at ``WHATPROP`` 42 and 43, and repair and maintenance
-records at ``CRMPROPI`` 99. We assume a rent-free unit's own home carries
-those codes.
+``current_residence`` says, and records coded for a property neither owned
+nor rented (utilities at ``WHATPROP`` 43 and repair and maintenance records
+at ``CRMPROPI`` 99) count as the current home: we assume a rent-free unit's
+own home carries that code. Records coded for a rented vacation property
+(``WHATPROP`` 42) leave as vacation, as they do for every unit. Each has a
+switch (``rent_free_unowned``, ``rent_free_vacation``).
 
 Turning a rule off lets its records fall to the next rule that matches, so
 a leave-one-out effect measures what that rule alone removes. Since
@@ -132,6 +135,18 @@ REASONS = (
 )
 REMOVAL_REASONS = REASONS[1:]
 
+#: How a rent-free unit's records coded for a rented vacation property
+#: (``WHATPROP`` 42) and for a property neither owned nor rented
+#: (``WHATPROP`` 43, ``CRMPROPI`` 99) count.
+RENT_FREE_VACATION_RULES = ("vacation", "current")
+RENT_FREE_UNOWNED_RULES = ("current", "other_property")
+#: Which property an insurance policy covering several takes.
+INSURANCE_PRECEDENCES = ("most_current", "least_current")
+#: A record whose property reference names no property we can class.
+UNRESOLVED_PROPERTY_RULES = ("keep", "drop")
+#: Whether the cross-tenure rule reaches :data:`NO_PROPERTY_CODE_UCCS`.
+NO_PROPERTY_CODE_RULES = ("keep", "cross_tenure")
+
 # --- UCC sets -------------------------------------------------------------
 # fmt: off
 PAY_UCCS = (800700, 800710)
@@ -141,12 +156,14 @@ HOME_EQUITY_ALL = tuple(u for pair in HOME_EQUITY_UCCS.values() for u in pair)
 #: tenure keeps them (our assumption) and the receipts report them.
 NO_PROPERTY_CODE_UCCS = (230143, 230144, 270906, 270907)
 TELEPHONE_UCCS = (270102, 270104, 270106)
-#: Utility UCCs by the property type their last digit codes.
+#: Utility UCCs by the property type their last digit codes, with the two
+#: 2024Q2 UCCs whose titles name the tenure ("Septic tank cleaning (renter)"
+#: and "(owner)" in CE's 2024 Interview groupings).
 RENTER_UTILITY_UCCS = (
-    250111, 250211, 250911, 260111, 260211, 270211, 270411, 270901,
+    250111, 250211, 250911, 260111, 260211, 270211, 270411, 270901, 270906,
 )
 OWNED_HOME_UTILITY_UCCS = (
-    250112, 250212, 250912, 260112, 260212, 270212, 270412, 270902,
+    250112, 250212, 250912, 260112, 260212, 270212, 270412, 270902, 270907,
 )
 OWNED_VACATION_UTILITY_UCCS = (
     250113, 250213, 250223, 250903, 250913, 260113, 260213, 270213, 270413,
@@ -373,9 +390,18 @@ class ItemSteps:
     (``"from_2024q2"``), on every file (``"all_quarters"``), to 80 percent
     of UCC 790210 alone on files from 2023Q2 (``"grocery_only_from_2023q2"``,
     the methods page's wording), or leaves FMLI's summaries (``"fmli"``).
-    FMLI's 2023Q2-2024Q1 files already set UCC 790240 to 80 percent of
-    790210, so ``"from_2024q2"`` gives 80 percent of 790210 plus 190904 on
-    every file from 2023Q2.
+    In the 2023Q2-2024Q1 MTBI files each unit's UCC 790240 equals 80 percent
+    of its 790210 within half a cent, so ``"from_2024q2"`` gives 80 percent
+    of 790210 plus 190904 on every file from 2023Q2.
+
+    The last five fields hold assumptions about property codes, each with
+    one alternative: ``rent_free_vacation`` and ``rent_free_unowned`` class
+    a rent-free unit's records coded 42 and 43 (or ``CRMPROPI`` 99);
+    ``insurance_precedence`` picks the property a policy covering several
+    takes; ``unresolved_property`` says whether a record whose property
+    reference names no property we can class leaves with other property;
+    ``no_property_code`` says whether the cross-tenure rule reaches
+    :data:`NO_PROPERTY_CODE_UCCS`.
     """
 
     pay: bool = True
@@ -388,6 +414,11 @@ class ItemSteps:
     other_property: bool = True
     renter_utilities: str = RENTER_UTILITIES
     food_at_home: str = "from_2024q2"
+    rent_free_vacation: str = "vacation"
+    rent_free_unowned: str = "current"
+    insurance_precedence: str = "most_current"
+    unresolved_property: str = "keep"
+    no_property_code: str = "keep"
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -402,6 +433,15 @@ class ItemSteps:
             raise ValueError(
                 f"food_at_home must be one of {FOOD_AT_HOME_RULES}"
             )
+        for name, allowed in (
+            ("rent_free_vacation", RENT_FREE_VACATION_RULES),
+            ("rent_free_unowned", RENT_FREE_UNOWNED_RULES),
+            ("insurance_precedence", INSURANCE_PRECEDENCES),
+            ("unresolved_property", UNRESOLVED_PROPERTY_RULES),
+            ("no_property_code", NO_PROPERTY_CODE_RULES),
+        ):
+            if getattr(self, name) not in allowed:
+                raise ValueError(f"{name} must be one of {allowed}")
 
     @classmethod
     def all_off(cls) -> "ItemSteps":
@@ -480,7 +520,8 @@ _WHATPROP = {
 _CRMPROPI = {97: "current", 98: "other_rental", 99: "not_owned_or_rented"}
 _SAMP_UN = {1: "current", 2: "other_rental"}
 #: Most current first, for an insurance policy covering several properties
-#: (our assumption: a policy that covers the current home stays).
+#: (our assumption: a policy that covers the current home stays;
+#: ``insurance_precedence`` reverses the order).
 _PRECEDENCE = ("current", "former_home", "vacation", "land_or_business")
 #: MTBI ``RTYPE`` -> EXPN sections, each (file stem, class column).
 EXPN_SECTIONS = {
@@ -494,8 +535,23 @@ EXPN_SECTIONS = {
     "CRB": (("crb", "CRMPROPI"),),
     "INB": (("inb", "INSPRPY"),),
 }
-#: Sections every record of which must link to its EXPN row.
-FULLY_LINKED = ("RNT", "UTC", "OPB", "OPF", "OPH", "OPI")
+#: The other sections shelter and utility records come from in the
+#: 2014Q2-2025Q1 files. We read no property code for them, so the
+#: property-code rules never reach their records; the UCC rules do.
+OTHER_SECTIONS = (
+    "CRA",
+    "EDA",
+    "EQB",
+    "FCE",
+    "HSV",
+    "SUB",
+    "TRB",
+    "TRD",
+    "TRE",
+    "TRF",
+    "VOT",
+    "VQB",
+)
 _KEYS = ["NEWID", "SEQNO", "ALCNO"]
 
 
@@ -511,8 +567,22 @@ def _member(archive: zipfile.ZipFile, suffix: str) -> str:
     return matches[0]
 
 
-def _owny_class(codes: pd.Series, what: str) -> pd.Series:
+def _code_values(codes: pd.Series, what: str) -> pd.Series:
+    """EXPN codes as numbers. A blank or '.' is missing; any other entry
+    that isn't a number stops the loader."""
     values = pd.to_numeric(codes, errors="coerce")
+    text = codes.astype("string").str.strip()
+    bad = values.isna() & text.notna() & ~text.isin(["", "."])
+    if bad.any():
+        raise ValueError(
+            f"{what}: codes {sorted(text[bad].unique())} are not in the "
+            "dictionary"
+        )
+    return values
+
+
+def _owny_class(codes: pd.Series, what: str) -> pd.Series:
+    values = _code_values(codes, what)
     bad = values.notna() & ~values.isin(list(_OWNY))
     if bad.any():
         raise ValueError(
@@ -523,7 +593,7 @@ def _owny_class(codes: pd.Series, what: str) -> pd.Series:
 
 
 def _coded_class(codes: pd.Series, mapping: dict, what: str) -> pd.Series:
-    values = pd.to_numeric(codes, errors="coerce")
+    values = _code_values(codes, what)
     bad = values.notna() & ~values.isin(list(mapping))
     if bad.any():
         raise ValueError(
@@ -546,6 +616,10 @@ def expn_classes(
     archive: zipfile.ZipFile, bundle_year: int, year: int, quarter: int
 ) -> tuple[dict[str, pd.DataFrame], dict]:
     """Each EXPN section's (NEWID, SEQNO, ALCNO) -> property class table.
+
+    ``cls`` is the class the main run reads; ``cls_least`` differs only for
+    an insurance policy covering several properties, where it is the class
+    of the least current one.
 
     Property numbers in UTC (``WHATPROP`` below 40), CRB (``CRMPROPI``
     below 97) and INB (``INSPRPY1``-``INSPRPY6``) take the class of the OPB
@@ -594,14 +668,14 @@ def expn_classes(
         for stem, column in sections:
             table = read(stem)
             if rtype == "UTC":
-                number = pd.to_numeric(table[column], errors="coerce")
+                number = _code_values(table[column], f"utc{yy}")
                 linked = number.between(1, min(_WHATPROP) - 1)
                 cls = _coded_class(
                     number.where(~linked), _WHATPROP, f"utc{yy}"
                 )
                 cls[linked] = by_property(table["NEWID"], number)[linked]
             elif rtype == "CRB":
-                number = pd.to_numeric(table[column], errors="coerce")
+                number = _code_values(table[column], f"crb{yy}")
                 linked = number.between(1, min(_CRMPROPI) - 1)
                 cls = _coded_class(
                     number.where(~linked), _CRMPROPI, f"crb{yy}"
@@ -614,9 +688,7 @@ def expn_classes(
                     {
                         k: by_property(
                             table["NEWID"],
-                            pd.to_numeric(
-                                table[f"{column}{k}"], errors="coerce"
-                            ),
+                            _code_values(table[f"{column}{k}"], f"inb{yy}"),
                         )
                         for k in range(1, 7)
                     }
@@ -624,9 +696,17 @@ def expn_classes(
                 cls = pd.Series("unknown", index=table.index)
                 for name in reversed(_PRECEDENCE):
                     cls[(found == name).any(axis=1)] = name
+                least = pd.Series("unknown", index=table.index)
+                for name in _PRECEDENCE:
+                    least[(found == name).any(axis=1)] = name
             else:
                 cls = _owny_class(table[column], f"{stem}{yy}")
-            parts.append(table[_KEYS].assign(cls=cls.to_numpy()))
+            parts.append(
+                table[_KEYS].assign(
+                    cls=cls.to_numpy(),
+                    cls_least=(least if rtype == "INB" else cls).to_numpy(),
+                )
+            )
         tables[rtype] = _unique_keys(
             pd.concat(parts, ignore_index=True), f"{rtype} {year}Q{quarter}"
         )
@@ -649,20 +729,23 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
     Returns:
         The records (``ce_year``, ``ce_quarter``, ``NEWID``, ``UCC``,
-        ``leaf``, ``amount`` as an outlay, ``expn_class`` code), less the
-        food-away and telephone records no rule reads, and a record of the
-        checks: units, records, the largest gap per summary, links and
-        unlinked dollars by EXPN section and ``CUTENURE``, records by
-        class and, on vintage B files, the largest gap between UCC 790240
-        and 80 percent of 790210 (``None`` elsewhere).
+        ``leaf``, ``amount`` as an outlay, ``expn_class`` and
+        ``expn_class_least`` codes), less the food-away and telephone
+        records no rule reads, and a record of the checks: units, records,
+        the largest gap per summary, linked records by EXPN section, shelter and
+        utility records and dollars outside every EXPN section by leaf,
+        records by class and, on vintage B files, the largest gap between
+        UCC 790240 and 80 percent of 790210 (``None`` elsewhere).
 
     Raises:
         ValueError: On a missing source, a quarter outside
             :data:`COVERAGE`, a repeated ``NEWID``, a record for a unit not
             in ``fmli``, a nonfinite cost, a summary the records miss, an
-            unlinked record in a :data:`FULLY_LINKED` section, an EXPN
-            code outside the dictionary, or, on a vintage B file, a unit
-            whose UCC 790240 misses 80 percent of its 790210.
+            unlinked record in an EXPN section, an EXPN code outside the
+            dictionary, a shelter or utility record from a section outside
+            :data:`EXPN_SECTIONS` and :data:`OTHER_SECTIONS`, or, on a
+            vintage B file, a unit whose UCC 790240 misses 80 percent of
+            its 790210.
     """
     source = fmli.attrs.get("source") or {}
     bundle, member = source.get("bundle_path"), source.get("member")
@@ -711,12 +794,8 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     # Classes from EXPN.
     rtype = mtbi["RTYPE"].fillna("").str.strip().to_numpy()
     expn = np.full(len(mtbi), _CLASS["none"], dtype=np.int8)
-    tenure = pd.Series(
-        pd.to_numeric(fmli["CUTENURE"], errors="coerce").to_numpy(),
-        index=newids.to_numpy(),
-    )
-    record_tenure = tenure.reindex(record_unit).to_numpy()
-    links = {}
+    least = expn.copy()
+    linked = {}
     for section, keyed in classes.items():
         use = rtype == section
         if not use.any():
@@ -724,26 +803,32 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         joined = mtbi.loc[use, _KEYS].merge(
             keyed, on=_KEYS, how="left", validate="many_to_one"
         )
-        cls = joined["cls"].fillna("unlinked").to_numpy()
-        unlinked = cls == "unlinked"
-        if section in FULLY_LINKED and unlinked.any():
+        unlinked = int(joined["cls"].isna().sum())
+        if unlinked:
             raise ValueError(
-                f"{target}: {int(unlinked.sum())} {section} records do not "
-                "link to their EXPN rows"
+                f"{target}: {unlinked} {section} records do not link to "
+                "their EXPN rows"
             )
-        cls = np.where(unlinked, "unknown", cls)
-        expn[use] = [_CLASS[c] for c in cls]
-        links[section] = {
-            "records": int(use.sum()),
-            "unlinked": int(unlinked.sum()),
-            "unlinked_dollars_by_cutenure": {
-                str(int(code)): float(
-                    amount[use][unlinked & (record_tenure[use] == code)].sum()
-                )
-                for code in range(1, 7)
-                if (unlinked & (record_tenure[use] == code)).any()
-            },
+        expn[use] = [_CLASS[c] for c in joined["cls"]]
+        least[use] = [_CLASS[c] for c in joined["cls_least"]]
+        linked[section] = int(use.sum())
+
+    # Shelter and utility records outside every EXPN section.
+    property_item = np.isin(leaf, SHELTER_LEAVES + UTILITY_LEAVES)
+    outside = property_item & ~np.isin(rtype, list(classes))
+    unexpected = sorted(set(rtype[outside]) - set(OTHER_SECTIONS))
+    if unexpected:
+        raise ValueError(
+            f"{target}: shelter or utility records come from sections "
+            f"{unexpected}, which carry no known property code"
+        )
+    sectionless = {
+        name: {
+            "records": int((outside & (leaf == name)).sum()),
+            "dollars": float(amount[outside & (leaf == name)].sum()),
         }
+        for name in sorted(set(leaf[outside]))
+    }
 
     # Reproduction check.
     units = pd.Index(newids.to_numpy())
@@ -826,6 +911,7 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             "leaf": pd.Categorical(leaf[keep], categories=LEAVES),
             "amount": amount[keep],
             "expn_class": expn[keep],
+            "expn_class_least": least[keep],
         }
     )
     check = {
@@ -837,7 +923,8 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         "largest_unit_gap_dollars": gaps,
         "grocery_allocation_gap_dollars": grocery_gap,
         "allowed_exceptions": dict(allowed),
-        "links": links,
+        "linked_records": linked,
+        "shelter_and_utility_records_outside_expn_sections": sectionless,
         "records_by_class": {
             name: int((expn == code).sum())
             for code, name in enumerate(EXPN_CLASSES)
@@ -877,19 +964,38 @@ _HOME_OF = np.array(
 )
 
 
-def home_class(expn_class: np.ndarray, cutenure: np.ndarray) -> np.ndarray:
+def record_classes(records: pd.DataFrame, steps: "ItemSteps") -> np.ndarray:
+    """Each record's EXPN class code under ``insurance_precedence``."""
+    if steps.insurance_precedence == "least_current":
+        return records["expn_class_least"].to_numpy()
+    return records["expn_class"].to_numpy()
+
+
+def home_class(
+    expn_class: np.ndarray,
+    cutenure: np.ndarray,
+    steps: "ItemSteps" = None,
+) -> np.ndarray:
     """Each record's ``home_class`` code (:data:`HOME_CLASSES`).
 
-    For rent-free units (``CUTENURE`` 5), records coded for a rented
-    vacation property or a property neither owned nor rented (utilities and
-    repair and maintenance records alike) count as the current home.
+    For rent-free units (``CUTENURE`` 5), ``rent_free_unowned`` says whether
+    records coded for a property neither owned nor rented (utilities and
+    repair and maintenance records alike) count as the current home, and
+    ``rent_free_vacation`` whether records coded for a rented vacation
+    property do.
     """
+    steps = ItemSteps() if steps is None else steps
     out = _HOME_OF[np.asarray(expn_class, dtype=np.int64)].copy()
     rent_free = np.asarray(cutenure) == 5
-    override = rent_free & np.isin(
-        expn_class, [_CLASS["rented_vacation"], _CLASS["not_owned_or_rented"]]
-    )
-    out[override] = _HOME["current"]
+    current = [
+        _CLASS[name]
+        for name, rule in (
+            ("rented_vacation", steps.rent_free_vacation),
+            ("not_owned_or_rented", steps.rent_free_unowned),
+        )
+        if rule == "current"
+    ]
+    out[rent_free & np.isin(expn_class, current)] = _HOME["current"]
     return out
 
 
@@ -902,22 +1008,25 @@ def tag_records(
     """
     ucc = records["UCC"].to_numpy()
     leaf = records["leaf"].astype(str).to_numpy()
-    expn = records["expn_class"].to_numpy()
+    expn = record_classes(records, steps)
     tenure = np.asarray(cutenure, dtype=float)
     owner = np.isin(tenure, OWNER_CODES)
     renter = tenure == 4
     rent_free = tenure == 5
-    home = home_class(expn, tenure)
+    home = home_class(expn, tenure, steps)
     # For codes 1-4 the shield sits on the current-residence switch, so
     # turning it off drops every use of the property codes; rent-free units
     # keep theirs, which follow the code-5 sample switch.
     shield = (home == _HOME["current"]) & (steps.current_residence | rent_free)
-    no_code = np.isin(ucc, NO_PROPERTY_CODE_UCCS)
+    no_code = np.isin(ucc, NO_PROPERTY_CODE_UCCS) & (
+        steps.no_property_code == "keep"
+    )
+    unresolved = (expn == _CLASS["unknown"]) & (
+        steps.unresolved_property == "drop"
+    )
     utility = np.isin(leaf, UTILITY_LEAVES)
     rented_vacation = np.isin(ucc, RENTED_VACATION_UTILITY_UCCS) | (
-        steps.current_residence
-        & (expn == _CLASS["rented_vacation"])
-        & ~rent_free
+        steps.current_residence & (expn == _CLASS["rented_vacation"])
     )
     exempt = (
         renter
@@ -956,7 +1065,7 @@ def tag_records(
         by_code
         & steps.other_property
         & open_
-        & (home == _HOME["other_property"]),
+        & ((home == _HOME["other_property"]) | unresolved),
     ]
     reason = np.select(
         [np.broadcast_to(c, ucc.shape) for c in conditions],
@@ -1217,7 +1326,7 @@ def build_detailed_items(
         (reason == 0) & np.isin(ucc, NO_PROPERTY_CODE_UCCS)
     )
     out["item_unclassified_kept"] = per_row(
-        (reason == 0) & (records["expn_class"].to_numpy() == _CLASS["unknown"])
+        (reason == 0) & (record_classes(records, steps) == _CLASS["unknown"])
     )
     for column in ("TELEPHPQ", "TELEPHCQ"):
         if column in frame and not out[column].equals(frame[column]):

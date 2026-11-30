@@ -8,7 +8,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 import pytest
-from hypothesis import given, settings
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from spm_calculator import ce_bls_sample as sample
@@ -16,7 +16,7 @@ from spm_calculator.ce_bls_sample import (
     ADULTS_COLUMN,
     CHILDREN_COLUMN,
     GROCER_APPROXIMATION,
-    ITEM_FOOD_APPROXIMATION,
+    ITEM_FOOD_APPROXIMATIONS,
     POOLED_ONLY,
     SAMPLE_LABELS,
     BlsSamplePolicy,
@@ -26,10 +26,22 @@ from spm_calculator.ce_bls_sample import (
     prepare_out_of_pocket_bls,
 )
 from spm_calculator.ce_bls_shares import TENURES
-from spm_calculator.ce_detailed_items import REPORT_COLUMNS, ItemSteps
-from spm_calculator.ce_inkind_stage import prepare_out_of_pocket
-from spm_calculator.ce_replicates import replicate_estimates
+from spm_calculator.ce_detailed_items import (
+    FOOD_AT_HOME_RULES,
+    REPORT_COLUMNS,
+    ItemSteps,
+)
+from spm_calculator.ce_inkind_stage import (
+    prepare_out_of_pocket,
+    replicate_with_in_kind,
+)
+from spm_calculator.ce_replicates import replicate_estimates, reweight
 from tests.test_ce_inkind import ce_frame, flat_cpi
+from tests.test_ce_replicates import (
+    half_sample_weights,
+    in_kind_tables,
+    trending_cpi,
+)
 
 
 def with_roles(frame: pd.DataFrame, seed: int) -> pd.DataFrame:
@@ -179,17 +191,23 @@ def memi_bundle(tmp_path, fmli: pd.DataFrame, memi: pd.DataFrame):
 
 
 def roles_fixture():
-    """Unit 1: a 17-year-old reference person, her partner and a baby.
-    Unit 2: two parents, a child, an unrelated 16-year-old and a member
-    with no age."""
+    """Unit 1: a 17-year-old reference person, their 17-year-old partner
+    and a baby. Unit 2: two parents, a child, an unrelated 16-year-old and a
+    member with no age. Unit 3: a 17-year-old alone. Units 2 and 3 report
+    tenure code 3."""
     fmli = pd.DataFrame(
-        {"NEWID": [1, 2], "FAM_SIZE": [3, 5], "PERSLT18": [2, 2]}
+        {
+            "NEWID": [1, 2, 3],
+            "FAM_SIZE": [3, 5, 1],
+            "PERSLT18": [3, 2, 1],
+            "CUTENURE": [4, 3, 3],
+        }
     )
     memi = pd.DataFrame(
         {
-            "NEWID": [1, 1, 1, 2, 2, 2, 2, 2],
-            "AGE": ["17", "19", "1", "40", "38", "6", "16", "."],
-            "CU_CODE": [1, 0, 3, 1, 2, 3, 9, 8],
+            "NEWID": [3, 1, 1, 1, 2, 2, 2, 2, 2],
+            "AGE": ["17", "17", "17", "1", "40", "38", "6", "16", "."],
+            "CU_CODE": [1, 1, 0, 3, 1, 2, 3, 9, 8],
         }
     )
     return fmli, memi
@@ -198,10 +216,36 @@ def roles_fixture():
 def test_member_roles_count_partners_as_adults(tmp_path):
     fmli, memi = roles_fixture()
     roles, check = load_member_roles(memi_bundle(tmp_path, fmli, memi))
-    assert roles[ADULTS_COLUMN].tolist() == [2, 3]
-    assert roles[CHILDREN_COLUMN].tolist() == [1, 2]
+    assert roles[ADULTS_COLUMN].tolist() == [2, 3, 1]
+    assert roles[CHILDREN_COLUMN].tolist() == [1, 2, 0]
     assert check["members_without_age"] == 1
-    assert check["units_with_counts_unlike_fmli"] == 1
+    assert check["units_with_counts_unlike_fmli"] == 2
+    # Code 3 by each count, before any sample rule.
+    assert check["code_3_units"] == 2
+    assert check["code_3_units_with_children_fmli"] == 2
+    assert check["code_3_units_with_children_by_role"] == 1
+
+
+@pytest.mark.parametrize("role", sample.ADULT_ROLES)
+def test_each_adult_role_counts_a_minor_as_an_adult(tmp_path, role):
+    """Every role in the adult rule matters: a 17-year-old spouse or
+    partner is an adult, and any other 17-year-old a child."""
+    fmli = pd.DataFrame(
+        {"NEWID": [1], "FAM_SIZE": [2], "PERSLT18": [1], "CUTENURE": [4]}
+    )
+    if role == 1:
+        memi = pd.DataFrame(
+            {"NEWID": [1, 1], "AGE": ["17", "40"], "CU_CODE": [1, 8]}
+        )
+    else:
+        memi = pd.DataFrame(
+            {"NEWID": [1, 1], "AGE": ["40", "17"], "CU_CODE": [1, role]}
+        )
+    roles, _ = load_member_roles(memi_bundle(tmp_path, fmli, memi))
+    assert roles[CHILDREN_COLUMN].tolist() == [0]
+    child = memi.assign(CU_CODE=[1, 3], AGE=["40", "17"])
+    roles, _ = load_member_roles(memi_bundle(tmp_path, fmli, child))
+    assert roles[CHILDREN_COLUMN].tolist() == [1]
 
 
 @pytest.mark.parametrize(
@@ -210,6 +254,10 @@ def test_member_roles_count_partners_as_adults(tmp_path):
         (lambda m: m.assign(CU_CODE=m["CU_CODE"].replace(8, 11)), "0-9"),
         (lambda m: m.assign(CU_CODE=m["CU_CODE"].replace(2, 1)), "reference"),
         (lambda m: m.iloc[:-1], "FAM_SIZE"),
+        (lambda m: m.assign(AGE=m["AGE"].replace("6", "6a")), "AGE"),
+        (lambda m: m.assign(AGE=m["AGE"].replace("6", "6.5")), "AGE"),
+        (lambda m: m.assign(AGE=m["AGE"].replace("6", "-6")), "AGE"),
+        (lambda m: m.assign(AGE=m["AGE"].replace("6", "inf")), "AGE"),
     ],
 )
 def test_member_roles_reject_malformed_files(tmp_path, change, message):
@@ -231,7 +279,7 @@ def test_item_level_frames_carry_their_rules():
         items, 2023, item_steps=ItemSteps(), cpi_series=flat_cpi()
     )
     notes = run.result["construction"]["approximations"]
-    assert ITEM_FOOD_APPROXIMATION in notes
+    assert ITEM_FOOD_APPROXIMATIONS[ItemSteps().food_at_home] in notes
     assert GROCER_APPROXIMATION not in notes
     assert set(run.result) >= {
         "target_year",
@@ -256,6 +304,74 @@ def test_item_level_frames_carry_their_rules():
         in (fmli_food.result["construction"]["approximations"])
     )
     assert fmli_food.result["methodology_id"] != run.result["methodology_id"]
+
+
+@pytest.mark.parametrize(
+    "rule", [r for r in FOOD_AT_HOME_RULES if r != "fmli"]
+)
+def test_each_food_rule_carries_its_own_note(rule):
+    """The construction note describes the food rule the run used, UCC
+    190904 and the files it covers included."""
+    frame = mixed_frame(9)
+    items = frame.assign(**{column: 0.0 for column in REPORT_COLUMNS})
+    run = prepare_out_of_pocket_bls(
+        items,
+        2023,
+        item_steps=dataclasses.replace(ItemSteps(), food_at_home=rule),
+        cpi_series=flat_cpi(),
+    )
+    notes = run.result["construction"]["approximations"]
+    held = [n for n in ITEM_FOOD_APPROXIMATIONS.values() if n in notes]
+    assert held == [ITEM_FOOD_APPROXIMATIONS[rule]]
+    assert GROCER_APPROXIMATION not in notes
+    assert ("without UCC 190904" in held[0]) == rule.startswith("grocery_only")
+    assert ("2024Q2 and later files" in held[0]) == (rule == "from_2024q2")
+    assert ("every file" in held[0]) == (rule == "all_quarters")
+
+
+def test_every_food_rule_but_fmlis_has_a_note():
+    assert set(ITEM_FOOD_APPROXIMATIONS) == set(FOOD_AT_HOME_RULES) - {"fmli"}
+
+
+@settings(
+    max_examples=6,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+@given(st.integers(0, 10_000))
+def test_replicates_reweight_the_hooked_sample(seed):
+    """Each replicate builds its sample from its own reweighted frame, in
+    both stages: a hook that received the full-sample frame would give
+    every replicate the full sample's thresholds."""
+    frame = mixed_frame(seed, n=240)
+    tables = in_kind_tables(frame, seed)
+    weights = half_sample_weights(frame, seed, 2)
+    cpi = trending_cpi()
+    policy = BlsSamplePolicy()
+    estimates = replicate_estimates(
+        frame,
+        2023,
+        tables,
+        weights=weights,
+        cpi_series=cpi,
+        normalize=bls_sample_normalizer(policy),
+    )
+    for position in range(3):
+        sample_frame = (
+            frame
+            if position == 0
+            else reweight(frame, weights[:, position - 1])
+        )
+        run = prepare_out_of_pocket_bls(
+            sample_frame, 2023, policy=policy, cpi_series=cpi
+        )
+        assert estimates.without[position] == run.result["thresholds"]
+        for implicate, table in enumerate(tables):
+            assert (
+                estimates.with_stage[implicate][position]
+                == replicate_with_in_kind(run, table)["thresholds"]
+            )
+    assert estimates.without[1] != estimates.without[0]
 
 
 def test_replicates_select_the_sample_through_the_hook():

@@ -611,6 +611,10 @@ def main() -> None:
         item_inputs[quarter].attrs = {}
         weights[quarter] = matrix
     records = sum(len(m) for m in weights.values())
+    if bundles != components["inputs"]["ce_bundles"]:
+        raise RuntimeError(
+            "the CE bundles differ from the components receipt's"
+        )
     print(f"Loaded {len(raw)} CE quarters, {records} records", flush=True)
     fmli = pd.concat(raw.values(), ignore_index=True)
     units = load_ce_unit_inputs(quarters, cache_dir=args.ce_cache)

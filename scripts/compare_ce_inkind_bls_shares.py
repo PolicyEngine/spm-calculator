@@ -110,14 +110,19 @@ from spm_calculator.ce_detailed_items import (
     FORMER_HOME_DROPPED,
     GROCERY_QUESTION_START,
     ITEM_FRAME_COLUMNS,
+    MEMOS,
     RENTER_UTILITIES,
     RENTER_UTILITY_RULES,
     REPRODUCTION_TOLERANCE,
+    SHELTER_LEAVES,
+    UTILITY_LEAVES,
     ItemSteps,
     band_item_pieces,
     build_detailed_items,
     load_detailed_items,
+    pair,
     sample_item_totals,
+    tag_records,
     vintage,
     window_records,
 )
@@ -177,14 +182,20 @@ REPLICATION_TOLERANCE = 1e-12
 ALL_OFF_TOLERANCE = 1e-9
 #: Dollars a unit's threshold components may miss what a check expects.
 UNIT_TOLERANCE = 1e-6
-#: How many FMLI summaries in each threshold component keep a reproduction
+#: The FMLI summaries in each threshold component that keep a reproduction
 #: residual on the item-level path: the summary's total less its MTBI
-#: records, at most ``REPRODUCTION_TOLERANCE`` dollars a quarter.
-#: ``apply_bls_paper_definition`` removes RNTAPY, OTHLOD and MRTPRNO from
-#: shelter, FDMAP from food and UTILOWN and UTILRNT from utilities in full,
-#: while the item-level rules remove only their records, so each residual
-#: can separate the two runs.
-RESIDUAL_SUMMARIES = {"shelter": 3, "food": 1, "utilities": 2, "internet": 0}
+#: records. ``apply_bls_paper_definition`` removes these in full, while the
+#: item-level rules remove only their records, so each unit's residuals,
+#: at most ``REPRODUCTION_TOLERANCE`` dollars a quarter each, can separate
+#: the two runs.
+RESIDUAL_SUMMARIES = {
+    "shelter": ("RNTAPY", "OTHLOD", "MRTPRNO"),
+    "food": ("FDMAP",),
+    "utilities": ("UTILOWN", "UTILRNT"),
+    "internet": (),
+}
+#: The collection quarters the grocery check must cover.
+GROCERY_QUARTERS = ((2023, 2), (2023, 3), (2023, 4), (2024, 1))
 #: What each accounting key in the receipt means.
 ACCOUNTING_NOTES = {
     "other_spread": "Each term carries its component's part of the 1.2 multiplier, spreading 0.2 FCSUti in proportion to size, so a term gives what the threshold would lose without the component, with the band held fixed",
@@ -263,6 +274,26 @@ LEAVE_ONE_OUT = {
         ),
         MAIN_SAMPLE,
     ),
+    "rent_free_vacation_code_kept": (
+        dataclasses.replace(MAIN_STEPS, rent_free_vacation="current"),
+        MAIN_SAMPLE,
+    ),
+    "rent_free_unowned_code_dropped": (
+        dataclasses.replace(MAIN_STEPS, rent_free_unowned="other_property"),
+        MAIN_SAMPLE,
+    ),
+    "insurance_least_current": (
+        dataclasses.replace(MAIN_STEPS, insurance_precedence="least_current"),
+        MAIN_SAMPLE,
+    ),
+    "unresolved_property_dropped": (
+        dataclasses.replace(MAIN_STEPS, unresolved_property="drop"),
+        MAIN_SAMPLE,
+    ),
+    "no_property_code_cross_tenure": (
+        dataclasses.replace(MAIN_STEPS, no_property_code="cross_tenure"),
+        MAIN_SAMPLE,
+    ),
     "tenure5_renter": (
         MAIN_STEPS,
         dataclasses.replace(MAIN_SAMPLE, tenure5="renter"),
@@ -328,11 +359,16 @@ LIMITATIONS = [
     "The archived replication excludes home internet, and the canonical forecast, nowcast and projections exclude it until the forecast is next rebuilt, which is a separate change",
     "We estimate imputation uncertainty from the implicate spread and sampling uncertainty in ce_replicate_uncertainty_2019_2025.json",
     "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), another rented unit, a property neither owned nor rented, land or a business property leave, apart from a rent-free unit's own-home codes in the next limitation; renter_utilities garner2021 exempts renters' utilities alone from these rules, so owners' utilities, and rent-free units' former-home and other-rental utilities, leave under either setting",
-    "We assume a rent-free unit's own home carries the codes for a rented vacation property and for a property neither owned nor rented, so its utilities at WHATPROP 42 and 43 and its repair and maintenance records at CRMPROPI 99 count as its current home",
+    "We assume a rent-free unit's own home carries the code for a property neither owned nor rented, so its utilities at WHATPROP 43 and its repair and maintenance records at CRMPROPI 99 count as its current home (rent_free_unowned_code_dropped reports the alternative); its records coded as a rented vacation property (WHATPROP 42) leave as vacation, as every unit's do (rent_free_vacation_code_kept)",
+    "A record whose property number names no owned property has no property class, and an insurance policy covering several properties takes the class of the most current one it names; both are our assumptions, and unresolved_property_dropped and insurance_least_current report the alternatives",
+    "Shelter and utility records from CE sections we read no property code for take no property class; the UCC rules apply to them, and the receipt reports their records and dollars by leaf (shelter_and_utility_records_outside_expn_sections)",
+    "The reproduction checks compare sums per unit, so they can't show a UCC our sets miss whose records net to zero in every unit",
+    "From 2021Q2 FMLI's apparel summary (APPAR) sums UCCs 720110, 720210 and 720310 alone; the CE's Interview groupings for 2021-2024 also list ten other apparel UCCs (420115, 430110, 430120, 440110, 440120, 440130, 440140, 440150, 440210 and 440900), and Garner and Munoz (2021, footnote 1) count all goods and services the CE identifies as apparel, so the runs' clothing falls short of that text in 4, 8, 12 and 16 of the 20 quarters of the 2022, 2023, 2024 and 2025 thresholds; no run measures the effect",
+    "From 2023Q2 the Interview's dining-out question includes alcohol (UCC 790400), and the files carry no separate amount, so food away from home includes restaurant alcohol in 4 of the 20 quarters of the 2024 thresholds and 8 of the 2025 thresholds, while Garner and Munoz (2021, footnote 1) count no alcoholic beverages; no run can remove it",
     "We assume the estimation sample includes rent-free units (CUTENURE 5), with owners without mortgages for the tenure means, the group that holds them in Census's SPM tables ('Owner/no mortgage/rent free'); student housing (CUTENURE 6) stays out, as Schild (2023) documents, and the same passage also leaves rent-free units out, which we keep in, with the effect reported",
     "We assume member roles set the adult and child counts: reference persons, spouses and unmarried partners count as adults at any age, every other member under 18 counts as a child, and a member with no age counts as an adult",
-    "BLS's SPM methods page says the CE Interview has asked about food and nonfood groceries combined since April 2023 and, for its 2024 and 2025 thresholds, derives food at home as 80 percent of UCC 790210; it names neither UCC 190904 nor the files; FMLI's 2023Q2-2024Q1 files already set UCC 790240 to 80 percent of 790210 for every unit (grocery_allocation_check), so the main run's food at home is 80 percent of 790210 plus 190904 on every file from 2023Q2, as FMLI's own food at home is on the 2023Q2-2024Q1 files; adding 190904 in full and keeping FMLI's food at home on earlier files are our assumptions, with food_no_190904 and food_all_quarters reporting the alternatives",
-    "Items from the 2024Q2 housing section that carry no property code (UCCs 230143, 230144, 270906 and 270907) stay for every tenure (our assumption); the receipt reports their dollars",
+    "BLS's SPM methods page says the CE Interview has asked about food and nonfood groceries combined since April 2023 and, for its 2024 and 2025 thresholds, derives food at home as 80 percent of UCC 790210; it names neither UCC 190904 nor the files; in the 2023Q2-2024Q1 MTBI files every unit's UCC 790240 equals 80 percent of its 790210 within half a cent (grocery_allocation_check), so the main run's food at home is 80 percent of 790210 plus 190904 on every file from 2023Q2, as FMLI's own food at home is on the 2023Q2-2024Q1 files; adding 190904 in full and keeping FMLI's food at home on earlier files are our assumptions, with food_no_190904 and food_all_quarters reporting the alternatives",
+    "Items from the 2024Q2 housing section that carry no property code (UCCs 230143, 230144, 270906 and 270907) stay for every tenure (our assumption); the receipt reports their dollars, and no_property_code_cross_tenure applies the cross-tenure rule to them, which moves no record in the 2024Q2-2025Q1 files (owners alone carry 230143 and 270907, renters and rent-free units alone carry 230144 and 270906)",
     "The rental-assistance imputation's paid rent includes rent for rented units other than the unit the CE interviewed (RNT SAMP_UN 2), which the item-level runs remove from shelter",
     "Leave-one-out effects let a rule's records fall to the next rule that matches, so each measures what that rule alone removes, and the effects need not add to the cumulative path's; turning current residence off drops every use of the property codes for codes 1-4, the current-home shield included, so that row measures the property-code rules as a whole",
 ]
@@ -472,15 +508,17 @@ def definition_check(
 
 def item_load_record(checks: list[dict]) -> dict:
     """The MTBI reproduction and EXPN link checks of a window's quarters."""
-    links = {}
+    linked = {}
     for check in checks:
-        for section, link in check["links"].items():
-            entry = links.setdefault(section, {"records": 0, "unlinked": 0})
-            entry["records"] += link["records"]
-            entry["unlinked"] += link["unlinked"]
-            for code, dollars in link["unlinked_dollars_by_cutenure"].items():
-                by_code = entry.setdefault("unlinked_dollars_by_cutenure", {})
-                by_code[code] = by_code.get(code, 0.0) + dollars
+        for section, count in check["linked_records"].items():
+            linked[section] = linked.get(section, 0) + count
+    outside = {}
+    for check in checks:
+        parts = check["shelter_and_utility_records_outside_expn_sections"]
+        for leaf, part in parts.items():
+            entry = outside.setdefault(leaf, {"records": 0, "dollars": 0.0})
+            entry["records"] += part["records"]
+            entry["dollars"] += part["dollars"]
     return {
         "quarters": [check["quarter"] for check in checks],
         "mtbi_records": sum(check["records"] for check in checks),
@@ -493,11 +531,41 @@ def item_load_record(checks: list[dict]) -> dict:
             for check in checks
             if check["allowed_exceptions"]
         },
-        "links": links,
+        "linked_records": linked,
+        "shelter_and_utility_records_outside_expn_sections": outside,
         "records_by_class": {
             name: sum(check["records_by_class"][name] for check in checks)
             for name in checks[0]["records_by_class"]
         },
+    }
+
+
+def removed_dollars(
+    base: pd.DataFrame,
+    records: pd.DataFrame,
+    steps: ItemSteps,
+    index: pd.MultiIndex,
+) -> dict[str, np.ndarray]:
+    """Each unit's dollars over the records ``steps`` remove, by threshold
+    component, summed from the records rather than read from the build."""
+    tenure = pd.Series(
+        pd.to_numeric(base["CUTENURE"], errors="coerce").to_numpy(dtype=float),
+        index=unit_index(base),
+    )
+    removed = (
+        tag_records(
+            records, tenure.reindex(unit_index(records)).to_numpy(), steps
+        )
+        > 0
+    )
+    leaf = records["leaf"].astype(str).to_numpy()
+    return {
+        piece: unit_sums(records, removed & np.isin(leaf, leaves), index)
+        for piece, leaves in (
+            ("shelter", SHELTER_LEAVES),
+            ("utilities", UTILITY_LEAVES),
+            ("food", ("FDMAP",)),
+        )
     }
 
 
@@ -508,9 +576,10 @@ def item_definition_check(
 
     Both runs use the main run's sample, so each unit keeps its price
     factor and scale, and its shelter, utilities and food must fall by
-    exactly the dollars its records lose (food also moves by the
-    food-at-home rule), with home internet unchanged. Home-equity records
-    alone must give each unit's MTBI home-equity amounts.
+    exactly the dollars its tagged records hold, summed here from the
+    records themselves (food also moves by the food-at-home rule), with
+    home internet unchanged. Home-equity records alone must give each
+    unit's MTBI home-equity amounts.
     """
     off_steps = ItemSteps.all_off()
     before = with_home_internet_bls(
@@ -538,15 +607,22 @@ def item_definition_check(
         * (REFERENCE_RAW_SCALE / before["equiv_scale"]).to_numpy(dtype=float)
     )
     units_before, units_after = unit_components(before), unit_components(after)
+    removed = removed_dollars(base, records, MAIN_STEPS, unit_index(after))
     expected = {
-        "shelter": after["item_removed_from_shelter"].to_numpy() * factor,
-        "utilities": after["item_removed_from_utilities"].to_numpy() * factor,
+        "shelter": removed["shelter"] * factor,
+        "utilities": removed["utilities"] * factor,
         "food": (
-            after["item_removed_from_food"] - after["item_food_at_home_change"]
-        ).to_numpy()
+            removed["food"] - after["item_food_at_home_change"].to_numpy()
+        )
         * factor,
         "internet": np.zeros(len(after)),
     }
+    for piece, values in removed.items():
+        reported = after[f"item_removed_from_{piece}"].to_numpy(dtype=float)
+        if not np.abs(reported - values).max(initial=0.0) <= UNIT_TOLERANCE:
+            raise RuntimeError(
+                f"{target}: the removed {piece} column misses its records"
+            )
     errors = {
         piece: float(
             np.abs(
@@ -604,8 +680,10 @@ def grocery_allocation_check(item_checks: dict) -> dict:
         for q in item_checks
         if q >= GROCERY_QUESTION_START and vintage(*q) == "B"
     )
-    if not quarters:
-        raise RuntimeError("no 2023Q2-2024Q1 files to check")
+    if tuple(quarters) != GROCERY_QUARTERS:
+        raise RuntimeError(
+            f"the grocery check covers {quarters}, not {GROCERY_QUARTERS}"
+        )
     gaps = [item_checks[q]["grocery_allocation_gap_dollars"] for q in quarters]
     if any(gap is None for gap in gaps):
         raise RuntimeError("a 2023Q2-2024Q1 file lacks the grocery check")
@@ -618,10 +696,10 @@ def grocery_allocation_check(item_checks: dict) -> dict:
 
 
 def all_rules_off_check(anchor: dict, broad: dict, target: int) -> float:
-    """The largest relative difference, over :data:`STAGES` and tenures,
-    between the item-level path with every rule off on the package's
-    sample (``anchor``) and the broad ``fcsuti`` run (``broad``), both
-    :func:`compact_record` results.
+    """The largest relative difference, over :data:`STAGES`, each
+    implicate's thresholds and tenures, between the item-level path with
+    every rule off on the package's sample (``anchor``) and the broad
+    ``fcsuti`` run (``broad``), both :func:`compact_record` results.
 
     The cumulative path's first stage is measured against the broad run,
     which a different code path builds, so any drift between the two paths
@@ -630,14 +708,19 @@ def all_rules_off_check(anchor: dict, broad: dict, target: int) -> float:
     Raises:
         RuntimeError: Beyond :data:`ALL_OFF_TOLERANCE`.
     """
+    what = f"{target} item-level path with every rule off"
+    draws = [record["with_in_kind_by_implicate"] for record in (anchor, broad)]
+    if len(draws[0]) != len(draws[1]):
+        raise RuntimeError(f"{what}: implicate counts differ")
+    pairs = [(anchor[s], broad[s], s) for s in STAGES] + [
+        (ours, theirs, f"implicate {m}")
+        for m, (ours, theirs) in enumerate(zip(*draws))
+    ]
     return max(
         largest_difference(
-            anchor[stage],
-            broad[stage],
-            f"{target} item-level path with every rule off at {stage}",
-            ALL_OFF_TOLERANCE,
+            ours, theirs, f"{what} at {stage}", ALL_OFF_TOLERANCE
         )
-        for stage in STAGES
+        for ours, theirs, stage in pairs
     )
 
 
@@ -647,9 +730,62 @@ def all_rules_off_check(anchor: dict, broad: dict, target: int) -> float:
 VACATION_FUELS = (250913, 250914)
 
 
+_UNIT_KEYS = ["ce_year", "ce_quarter", "NEWID"]
+
+
+def unit_index(frame: pd.DataFrame) -> pd.MultiIndex:
+    return pd.MultiIndex.from_arrays(
+        [frame[c].to_numpy(dtype=np.int64) for c in _UNIT_KEYS]
+    )
+
+
+def unit_sums(
+    records: pd.DataFrame, use: np.ndarray, index: pd.MultiIndex
+) -> np.ndarray:
+    """Each unit's dollars over the records ``use`` selects."""
+    sums = (
+        pd.Series(
+            records["amount"].to_numpy(dtype=float)[use],
+            index=unit_index(records.loc[use]),
+        )
+        .groupby(level=[0, 1, 2])
+        .sum()
+    )
+    return sums.reindex(index, fill_value=0.0).to_numpy(dtype=float)
+
+
+def summary_residuals(
+    base: pd.DataFrame, records: pd.DataFrame, index: pd.MultiIndex
+) -> dict[str, np.ndarray]:
+    """Each unit's total absolute residual over a component's
+    :data:`RESIDUAL_SUMMARIES`, in quarterly dollars: FMLI's summary less
+    the unit's records for it."""
+    leaf = records["leaf"].astype(str).to_numpy()
+    ucc = records["UCC"].to_numpy()
+    out = {}
+    for piece, summaries in RESIDUAL_SUMMARIES.items():
+        total = np.zeros(len(index))
+        for name in summaries:
+            use = np.isin(ucc, MEMOS[name]) if name in MEMOS else leaf == name
+            pq, cq = pair(name)
+            fmli = pd.Series(
+                (
+                    pd.to_numeric(base[pq], errors="coerce").fillna(0.0)
+                    + pd.to_numeric(base[cq], errors="coerce").fillna(0.0)
+                ).to_numpy(dtype=float),
+                index=unit_index(base),
+            )
+            total += np.abs(
+                fmli.reindex(index).to_numpy() - unit_sums(records, use, index)
+            )
+        out[piece] = total
+    return out
+
+
 def written_stage_check(
     stage: pd.DataFrame,
     written: pd.DataFrame,
+    base: pd.DataFrame,
     records: pd.DataFrame,
     target: int,
 ) -> dict:
@@ -661,41 +797,26 @@ def written_stage_check(
     factor and scale. Each unit's shelter, food and home internet must
     match, and its utilities must differ by its records for
     :data:`VACATION_FUELS`: UCC 250913 for owners (``CUTENURE`` 1-3) and
-    250914 for every unit. Each component may also differ by the
-    reproduction residuals of its :data:`RESIDUAL_SUMMARIES`, so a unit's
-    bound is :data:`UNIT_TOLERANCE` plus ``REPRODUCTION_TOLERANCE`` times
-    that count, annualized and scaled like the unit's threshold.
+    250914 for every unit. Each component may also differ by the unit's own
+    reproduction residuals over its :data:`RESIDUAL_SUMMARIES`, read from
+    ``base`` (raw FMLI rows) and ``records`` (:func:`summary_residuals`) and
+    annualized and scaled like the unit's threshold, plus
+    :data:`UNIT_TOLERANCE`.
 
     Raises:
         RuntimeError: If the samples differ, or a unit's gap exceeds its
             bound.
     """
-    keys = ["ce_year", "ce_quarter", "NEWID"]
-    units = stage[keys].to_numpy(dtype=np.int64)
-    if not np.array_equal(units, written[keys].to_numpy(dtype=np.int64)):
+    index = unit_index(stage)
+    if not index.equals(unit_index(written)):
         raise RuntimeError(
             f"{target}: the written-definition stage changed the sample"
         )
-    index = pd.MultiIndex.from_arrays(units.T)
     ucc = records["UCC"].to_numpy()
-    amount = records["amount"].to_numpy(dtype=float)
-
-    def fuel(code: int) -> np.ndarray:
-        use = ucc == code
-        sums = (
-            pd.Series(
-                amount[use],
-                index=pd.MultiIndex.from_arrays(
-                    [records[c].to_numpy(dtype=np.int64)[use] for c in keys]
-                ),
-            )
-            .groupby(level=[0, 1, 2])
-            .sum()
-        )
-        return sums.reindex(index, fill_value=0.0).to_numpy(dtype=float)
-
     owner = pd.to_numeric(stage["CUTENURE"]).isin(OWNER_CODES).to_numpy()
-    owned, rented = (fuel(code) for code in VACATION_FUELS)
+    owned, rented = (
+        unit_sums(records, ucc == code, index) for code in VACATION_FUELS
+    )
     factor = (
         4.0
         * written["inflation_factor"].to_numpy(dtype=float)
@@ -714,10 +835,9 @@ def written_stage_check(
         )
         for piece in expected
     }
+    residuals = summary_residuals(base, records, index)
     bounds = {
-        piece: UNIT_TOLERANCE
-        + REPRODUCTION_TOLERANCE * RESIDUAL_SUMMARIES[piece] * factor
-        for piece in expected
+        piece: UNIT_TOLERANCE + residuals[piece] * factor for piece in expected
     }
     errors = {piece: float(gaps[piece].max(initial=0.0)) for piece in gaps}
     excess = {
@@ -738,7 +858,13 @@ def written_stage_check(
         "largest_unit_excess_over_bound_dollars": excess,
         "tolerance_dollars": UNIT_TOLERANCE,
         "reproduction_tolerance_dollars": REPRODUCTION_TOLERANCE,
-        "residual_summaries": RESIDUAL_SUMMARIES,
+        "residual_summaries": {
+            piece: list(names) for piece, names in RESIDUAL_SUMMARIES.items()
+        },
+        "largest_unit_residual_dollars": {
+            piece: float(values.max(initial=0.0))
+            for piece, values in residuals.items()
+        },
         "units": len(stage),
         "units_with_250913_removed": int(((owned != 0) & owner).sum()),
         "units_with_250914_removed": int((rented != 0).sum()),
@@ -1185,13 +1311,18 @@ def main() -> None:
 
     quarters = sorted({q for t in TARGETS for q in bls_quarter_window(t)})
     wanted = KEEP | IN_KIND_COLUMNS | set(DEFINITION_COLUMNS)
-    raw, home_equity, mtbi_checks = {}, {}, {}
+    raw, home_equity, mtbi_checks, bundles = {}, {}, {}, {}
     # The item-level runs' inputs, kept apart from ``raw``, which the
     # imputation reads.
     item_records, item_checks, item_inputs, role_checks = {}, {}, {}, {}
     for quarter in quarters:
         frame = load_ce_quarter(
             *quarter, cache_dir=args.ce_cache, allow_download=False
+        )
+        source = frame.attrs["source"]
+        bundle = Path(source["bundle_path"])
+        bundles.setdefault(
+            bundle.name, {"sha256": sha256(bundle), "url": source["url"]}
         )
         missing = sorted(set(DEFINITION_COLUMNS) - set(frame.columns))
         if missing:
@@ -1219,6 +1350,8 @@ def main() -> None:
             axis=1,
         )
         item_inputs[quarter].attrs = {}
+    if bundles != replication["ce_bundles"]:
+        raise RuntimeError("the CE bundles differ from the receipt's")
     print(f"Loaded {len(raw)} CE quarters", flush=True)
     grocery_check = grocery_allocation_check(item_checks)
     fmli = pd.concat(raw.values(), ignore_index=True)
@@ -1424,6 +1557,7 @@ def main() -> None:
                     with_home_internet(
                         window(target, True), target, fcsuti
                     ).expenditures,
+                    base,
                     records,
                     target,
                 )
@@ -1522,6 +1656,7 @@ def main() -> None:
             "pandas": pd.__version__,
         },
         "inputs": {
+            "ce_bundles": bundles,
             "bls_shares_workbook": {
                 "path": str(WORKBOOK.relative_to(ROOT)),
                 "sha256": sha256(WORKBOOK),

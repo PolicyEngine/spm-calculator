@@ -650,6 +650,7 @@ def brr_check(block: dict, replicates: list[float]):
 
 
 def rubin_check(block: dict, by_implicate: list[list[float]]):
+    assert all(len(values) == REPLICATES + 1 for values in by_implicate)
     combined = combine_replicated(by_implicate).to_dict()
     for key, value in combined.items():
         if value is None:
@@ -758,6 +759,9 @@ def test_receipt_standard_errors_recompute_from_its_replicates():
                 brr_check(record["without_in_kind"][tenure], without)
                 assert without[0] == expected["without_in_kind"][tenure]
                 with_stage = stored["with_in_kind"][tenure]
+                assert len(with_stage) == len(
+                    expected["with_in_kind_by_implicate"]
+                )
                 rubin_check(record["with_in_kind"][tenure], with_stage)
                 for implicate, values in enumerate(with_stage):
                     assert values[0] == pytest.approx(
@@ -891,6 +895,23 @@ def test_receipt_growth_recomputes_from_its_replicates():
                 components["runs"][run]["growth_2022_2025"][name]["rise"],
                 rel=1e-9,
             )
+
+
+def test_printed_growth_matches_the_estimate_its_error_covers():
+    """The tables print growth of the mean thresholds beside the standard
+    error of Rubin's mean of the implicates' growth. The page says the two
+    differ by at most 0.01 points in every run."""
+    receipt = committed_receipt()
+    for run in ALL_RUNS:
+        assert render.largest_growth_difference(receipt, run) <= 0.01, run
+
+
+def test_receipt_reads_the_components_receipts_bundles():
+    receipt = committed_receipt()
+    components = json.loads(COMPONENTS_RECEIPT.read_text())
+    assert (
+        receipt["inputs"]["ce_bundles"] == components["inputs"]["ce_bundles"]
+    )
 
 
 def test_receipt_intervals_use_t_quantiles():

@@ -79,15 +79,25 @@ ROLE_COLUMNS = (ADULTS_COLUMN, CHILDREN_COLUMN)
 #: reference person and spouse.
 ADULT_ROLES = (0, 1, 2)
 IMPLEMENTATION = "ce-bls-sample-research-v1"
-#: The construction note the package's food rule carries, and the one the
+#: The construction note the package's food rule carries, and the one each
 #: item-level food rule replaces it with.
 GROCER_APPROXIMATION = (
     "80 percent allocation to combined GROCER summary for redesigned rows"
 )
-ITEM_FOOD_APPROXIMATION = (
-    "food at home from MTBI records: 80 percent of UCC 790210 plus UCC "
-    "190904, where the item-level food rule applies"
-)
+ITEM_FOOD_APPROXIMATIONS = {
+    "from_2024q2": (
+        "food at home from MTBI records on 2024Q2 and later files: 80 "
+        "percent of UCC 790210 plus UCC 190904"
+    ),
+    "all_quarters": (
+        "food at home from MTBI records on every file: 80 percent of UCC "
+        "790210 plus UCC 190904"
+    ),
+    "grocery_only_from_2023q2": (
+        "food at home from MTBI records on 2023Q2 and later files: 80 "
+        "percent of UCC 790210, without UCC 190904"
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -138,12 +148,14 @@ def load_member_roles(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
     Returns:
         :data:`ROLE_COLUMNS` aligned to ``fmli``'s rows, and a record:
-        units, members, members without ``AGE``, and units whose counts
-        differ from FMLI's.
+        units, members, members without ``AGE``, units whose counts differ
+        from FMLI's, and units with ``CUTENURE`` 3 in all, with children
+        by FMLI's count and with children by role.
 
     Raises:
         ValueError: If a unit has no members, a member's unit is not in
-            ``fmli``, a ``CU_CODE`` is missing or outside 0-9, a unit lacks
+            ``fmli``, an ``AGE`` is neither blank nor a whole number from 0,
+            a ``CU_CODE`` is missing or outside 0-9, a unit lacks
             exactly one reference person, its member count differs from
             ``FAM_SIZE``, or it has more children than ``PERSLT18``.
     """
@@ -162,8 +174,14 @@ def load_member_roles(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
                 dtype=str,
                 low_memory=False,
             )
+    age_text = memi["AGE"].astype("string").str.strip()
     for column in ("NEWID", "AGE", "CU_CODE"):
         memi[column] = pd.to_numeric(memi[column], errors="coerce")
+    age = memi["AGE"]
+    blank = age_text.isna() | age_text.isin(["", "."])
+    whole = np.isfinite(age) & (age >= 0) & (age == np.floor(age))
+    if not (blank | whole).all():
+        raise ValueError(f"{target}: AGE must be blank or a whole number")
     if memi["NEWID"].isna().any():
         raise ValueError(f"{target}: a member lacks its NEWID")
     role = memi["CU_CODE"]
@@ -206,6 +224,8 @@ def load_member_roles(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         },
         index=fmli.index,
     )
+    code_3 = pd.to_numeric(fmli["CUTENURE"], errors="coerce").to_numpy() == 3
+    by_role = out[CHILDREN_COLUMN].to_numpy() > 0
     return out, {
         "units": len(fmli),
         "members": len(memi),
@@ -213,6 +233,11 @@ def load_member_roles(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         "units_with_counts_unlike_fmli": int(
             (out[CHILDREN_COLUMN].to_numpy() != under_18).sum()
         ),
+        "code_3_units": int(code_3.sum()),
+        "code_3_units_with_children_fmli": int(
+            (code_3 & (under_18 > 0)).sum()
+        ),
+        "code_3_units_with_children_by_role": int((code_3 & by_role).sum()),
     }
 
 
@@ -401,7 +426,11 @@ def prepare_out_of_pocket_bls(
         raise RuntimeError("The construction stage changed its notes")
     if item_steps is not None and item_steps.food_at_home != "fmli":
         approximations = [
-            ITEM_FOOD_APPROXIMATION if a == GROCER_APPROXIMATION else a
+            (
+                ITEM_FOOD_APPROXIMATIONS[item_steps.food_at_home]
+                if a == GROCER_APPROXIMATION
+                else a
+            )
             for a in approximations
         ]
     construction["approximations"] = approximations

@@ -209,6 +209,20 @@ def render_tables(receipt: dict, components: dict) -> dict[str, str]:
     }
 
 
+def largest_growth_difference(receipt: dict, run: str) -> float:
+    """The largest absolute difference, in points, between a growth figure
+    the tables print (from mean thresholds across implicates) and Rubin's
+    mean of the implicates' figures, whose standard error sits beside it."""
+    return max(
+        abs(block[t]["from_mean_thresholds"] - block[t]["estimate"])
+        for span in receipt["runs"][run]["growth"].values()
+        for key, block in span.items()
+        if key != "bls_growth"
+        for t in TENURES
+        if "from_mean_thresholds" in block[t]
+    )
+
+
 def summarize(receipt: dict) -> dict:
     """Figures the docs prose quotes."""
     out = {}
@@ -247,6 +261,9 @@ def summarize(receipt: dict) -> dict:
                 for t in TENURES
             },
             "fraction_missing_range": [min(fractions), max(fractions)],
+            "largest_growth_difference_points": largest_growth_difference(
+                receipt, run
+            ),
             "growth_2022_2025": {
                 key: {
                     t: {
