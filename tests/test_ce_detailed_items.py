@@ -1609,7 +1609,7 @@ def test_the_item_gate_covers_clothing_and_telephone(monkeypatch, piece):
             out = moved(out, UNEXPECTED.get(piece, ()))
         return SimpleNamespace(expenditures=out)
 
-    monkeypatch.setattr(compare, "with_home_internet_bls", run)
+    monkeypatch.setattr(compare, "with_home_internet_item_level", run)
     monkeypatch.setattr(compare, "sample_item_totals", lambda run: {})
     if piece == "none":
         check = compare.item_definition_check(frame, records, 2024, {})
@@ -1779,7 +1779,7 @@ def test_components_receipt_holds_the_item_level_runs():
         STAGES,
         UNIT_TOLERANCE,
     )
-    from spm_calculator.ce_bls_sample import BlsSamplePolicy
+    from spm_calculator.ce_item_sample import ItemSamplePolicy
 
     receipt = json.loads(COMPONENTS_RECEIPT.read_text())
     assert receipt["schema_version"] == 5
@@ -1789,7 +1789,7 @@ def test_components_receipt_holds_the_item_level_runs():
     assert bundles == replication["ce_bundles"]
     for path in (
         "spm_calculator/ce_detailed_items.py",
-        "spm_calculator/ce_bls_sample.py",
+        "spm_calculator/ce_item_sample.py",
     ):
         assert path in receipt["code_sha256"]
     for run, (deflator, steps, policy) in ITEM_RUNS.items():
@@ -1819,7 +1819,7 @@ def test_components_receipt_holds_the_item_level_runs():
     assert grocery["largest_unit_gap_dollars"] <= grocery["tolerance_dollars"]
     assert grocery["tolerance_dollars"] == items.REPRODUCTION_TOLERANCE
     off = item["all_rules_off_check"]
-    assert off["sample_policy"] == BlsSamplePolicy.package().to_dict()
+    assert off["sample_policy"] == ItemSamplePolicy.package().to_dict()
     assert off["tolerance"] == ALL_OFF_TOLERANCE
     assert set(off["largest_relative_difference_from_fcsuti"]) == set(
         item["definition_check"]
@@ -2088,6 +2088,6 @@ def test_uncertainty_receipt_holds_the_item_level_runs():
     )
     for path in (
         "spm_calculator/ce_detailed_items.py",
-        "spm_calculator/ce_bls_sample.py",
+        "spm_calculator/ce_item_sample.py",
     ):
         assert path in receipt["code_sha256"]

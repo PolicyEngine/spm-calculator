@@ -13,7 +13,7 @@ and, for
 the two item-level runs (``fcsuti_item_level`` and ``package_item_level``),
 with food, shelter and utilities rebuilt from MTBI records on the
 member-file sample with rent-free units (``spm_calculator.ce_detailed_items``
-and ``spm_calculator.ce_bls_sample``), as in
+and ``spm_calculator.ce_item_sample``), as in
 ``scripts/compare_ce_inkind_bls_shares.py``. Each implicate's imputed
 amounts stay as the full-sample imputation drew them. The receipt reports
 standard errors for:
@@ -61,12 +61,6 @@ if str(ROOT) not in sys.path:
 
 from scripts.compare_ce_inkind_bls_shares import ALL_OFF_TOLERANCE, ITEM_RUNS
 from scripts.replicate_ce_inkind import IN_KIND_COLUMNS, KEEP
-from spm_calculator.ce_bls_sample import (
-    ROLE_COLUMNS,
-    BlsSamplePolicy,
-    bls_sample_normalizer,
-    load_member_roles,
-)
 from spm_calculator.ce_bls_shares import (
     DEFINITION_COLUMNS,
     HOME_EQUITY_INPUTS,
@@ -94,6 +88,12 @@ from spm_calculator.ce_internet import (
     INTERNET_CPI_SERIES,
     read_internet_costs,
     with_internet_cpi,
+)
+from spm_calculator.ce_item_sample import (
+    ROLE_COLUMNS,
+    ItemSamplePolicy,
+    item_sample_normalizer,
+    load_member_roles,
 )
 from spm_calculator.ce_replicates import (
     IDENTITY_TOLERANCE,
@@ -147,7 +147,7 @@ BROAD_RUNS = tuple(run for run, (_, written) in RUNS.items() if not written)
 #: The item-level runs, scripts/compare_ce_inkind_bls_shares.py's
 #: ``ITEM_RUNS``: run name -> (deflator, item-level rules, sample policy).
 #: Each builds its window once and selects each replicate's sample with
-#: :func:`spm_calculator.ce_bls_sample.bls_sample_normalizer`.
+#: :func:`spm_calculator.ce_item_sample.item_sample_normalizer`.
 ITEM_LEVEL_RUNS = ITEM_RUNS
 #: Largest relative gap from the replication receipt's thresholds.
 REPLICATION_TOLERANCE = 1e-12
@@ -161,7 +161,7 @@ CODE_PATHS = (
     "spm_calculator/ce_internet.py",
     "spm_calculator/ce_bls_shares.py",
     "spm_calculator/ce_detailed_items.py",
-    "spm_calculator/ce_bls_sample.py",
+    "spm_calculator/ce_item_sample.py",
     "spm_calculator/ce_decomposition.py",
     "spm_calculator/cps_asec.py",
     "spm_calculator/fcsuti_cpi.py",
@@ -694,7 +694,7 @@ def main() -> None:
             weights=matrix,
             replicates=(),
             cpi_series=deflators["fcsuti"],
-            normalize=bls_sample_normalizer(BlsSamplePolicy.package()),
+            normalize=item_sample_normalizer(ItemSamplePolicy.package()),
         )
         expected = replication["results"][str(target)]["fcsuti_deflated"]
         all_off_gap = max(
@@ -729,7 +729,7 @@ def main() -> None:
         for target in targets:
             if kind == "item_level":
                 frame, matrix = item_window(target, steps)
-                options = {"normalize": bls_sample_normalizer(policy)}
+                options = {"normalize": item_sample_normalizer(policy)}
             else:
                 frame, matrix = window(target, written)
                 options = {"youth_policy": "exclude_unresolved"}

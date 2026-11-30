@@ -11,21 +11,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from spm_calculator import ce_bls_sample as sample
-from spm_calculator.ce_bls_sample import (
-    ADULTS_COLUMN,
-    CHILDREN_COLUMN,
-    GROCER_APPROXIMATION,
-    ITEM_APPAREL_APPROXIMATIONS,
-    ITEM_FOOD_APPROXIMATIONS,
-    POOLED_ONLY,
-    SAMPLE_LABELS,
-    BlsSamplePolicy,
-    bls_sample_normalizer,
-    build_bls_sample,
-    load_member_roles,
-    prepare_out_of_pocket_bls,
-)
+from spm_calculator import ce_item_sample as sample
 from spm_calculator.ce_bls_shares import TENURES
 from spm_calculator.ce_detailed_items import (
     APPAREL_RULES,
@@ -36,6 +22,20 @@ from spm_calculator.ce_detailed_items import (
 from spm_calculator.ce_inkind_stage import (
     prepare_out_of_pocket,
     replicate_with_in_kind,
+)
+from spm_calculator.ce_item_sample import (
+    ADULTS_COLUMN,
+    CHILDREN_COLUMN,
+    GROCER_APPROXIMATION,
+    ITEM_APPAREL_APPROXIMATIONS,
+    ITEM_FOOD_APPROXIMATIONS,
+    POOLED_ONLY,
+    SAMPLE_LABELS,
+    ItemSamplePolicy,
+    build_item_sample,
+    item_sample_normalizer,
+    load_member_roles,
+    prepare_item_out_of_pocket,
 )
 from spm_calculator.ce_replicates import replicate_estimates, reweight
 from tests.test_ce_inkind import ce_frame, flat_cpi
@@ -71,8 +71,8 @@ def test_package_policy_reproduces_prepare_out_of_pocket():
     reference = prepare_out_of_pocket(
         frame, 2023, youth_policy="exclude_unresolved", cpi_series=flat_cpi()
     )
-    ours = prepare_out_of_pocket_bls(
-        frame, 2023, policy=BlsSamplePolicy.package(), cpi_series=flat_cpi()
+    ours = prepare_item_out_of_pocket(
+        frame, 2023, policy=ItemSamplePolicy.package(), cpi_series=flat_cpi()
     )
     assert ours.result["thresholds"] == reference.result["thresholds"]
     shared = [c for c in reference.expenditures if c != "tenure_type"]
@@ -95,8 +95,8 @@ def test_package_policy_reproduces_prepare_out_of_pocket():
 )
 def test_sample_labels_counts_and_order(seed, unit_rule, tenure5, tenure3):
     frame = mixed_frame(seed)
-    policy = BlsSamplePolicy(unit_rule, tenure5, tenure3)
-    built, diagnostics = build_bls_sample(frame, policy)
+    policy = ItemSamplePolicy(unit_rule, tenure5, tenure3)
+    built, diagnostics = build_item_sample(frame, policy)
     assert set(built["tenure_type"]) <= set(SAMPLE_LABELS)
     assert (built["num_adults"] >= 1).all()
     assert (built["num_children"] >= 1).all()
@@ -125,10 +125,10 @@ def test_sample_labels_counts_and_order(seed, unit_rule, tenure5, tenure3):
 
 
 def test_pooled_only_units_join_the_band_but_no_tenure_mean():
-    run = prepare_out_of_pocket_bls(
+    run = prepare_item_out_of_pocket(
         mixed_frame(5, n=200),
         2023,
-        policy=BlsSamplePolicy(tenure5=POOLED_ONLY),
+        policy=ItemSamplePolicy(tenure5=POOLED_ONLY),
         cpi_series=flat_cpi(),
     )
     expenditures = run.expenditures
@@ -155,29 +155,29 @@ def test_pooled_only_units_join_the_band_but_no_tenure_mean():
 def test_member_rule_needs_consistent_role_counts():
     frame = mixed_frame(7)
     with pytest.raises(ValueError, match="missing required columns"):
-        build_bls_sample(frame.drop(columns=[ADULTS_COLUMN]))
+        build_item_sample(frame.drop(columns=[ADULTS_COLUMN]))
     broken = frame.copy()
     broken.loc[0, ADULTS_COLUMN] += 1
     with pytest.raises(ValueError, match="FAM_SIZE members"):
-        build_bls_sample(broken)
+        build_item_sample(broken)
     too_many = frame.copy()
     too_many.loc[0, CHILDREN_COLUMN] = too_many.loc[0, "PERSLT18"] + 1
     too_many.loc[0, ADULTS_COLUMN] = (
         too_many.loc[0, "FAM_SIZE"] - too_many.loc[0, CHILDREN_COLUMN]
     )
     with pytest.raises(ValueError):
-        build_bls_sample(too_many)
+        build_item_sample(too_many)
 
 
 def test_policies_validate():
     with pytest.raises(ValueError):
-        BlsSamplePolicy(unit_rule="census")
+        ItemSamplePolicy(unit_rule="census")
     with pytest.raises(ValueError):
-        BlsSamplePolicy(tenure5="owner_with_mortgage")
+        ItemSamplePolicy(tenure5="owner_with_mortgage")
     with pytest.raises(ValueError):
-        BlsSamplePolicy(tenure6="renter")
+        ItemSamplePolicy(tenure6="renter")
     with pytest.raises(TypeError):
-        build_bls_sample(mixed_frame(1), policy="member_file")
+        build_item_sample(mixed_frame(1), policy="member_file")
 
 
 def memi_bundle(tmp_path, fmli: pd.DataFrame, memi: pd.DataFrame):
@@ -272,12 +272,12 @@ def test_item_level_frames_carry_their_rules():
     frame = mixed_frame(9)
     items = frame.assign(**{column: 0.0 for column in REPORT_COLUMNS})
     with pytest.raises(ValueError, match="item_steps"):
-        prepare_out_of_pocket_bls(items, 2023, cpi_series=flat_cpi())
+        prepare_item_out_of_pocket(items, 2023, cpi_series=flat_cpi())
     with pytest.raises(ValueError, match="did not make"):
-        prepare_out_of_pocket_bls(
+        prepare_item_out_of_pocket(
             frame, 2023, item_steps=ItemSteps(), cpi_series=flat_cpi()
         )
-    run = prepare_out_of_pocket_bls(
+    run = prepare_item_out_of_pocket(
         items, 2023, item_steps=ItemSteps(), cpi_series=flat_cpi()
     )
     notes = run.result["construction"]["approximations"]
@@ -294,8 +294,8 @@ def test_item_level_frames_carry_their_rules():
     }
     config = run.result["methodology_config"]
     assert config["item_steps"] == ItemSteps().to_dict()
-    assert config["sample_policy"] == BlsSamplePolicy().to_dict()
-    fmli_food = prepare_out_of_pocket_bls(
+    assert config["sample_policy"] == ItemSamplePolicy().to_dict()
+    fmli_food = prepare_item_out_of_pocket(
         items,
         2023,
         item_steps=dataclasses.replace(ItemSteps(), food_at_home="fmli"),
@@ -313,7 +313,7 @@ def test_item_level_frames_carry_their_rules():
 def test_each_apparel_rule_carries_its_own_note(rule, food):
     frame = mixed_frame(9)
     items = frame.assign(**{column: 0.0 for column in REPORT_COLUMNS})
-    run = prepare_out_of_pocket_bls(
+    run = prepare_item_out_of_pocket(
         items,
         2023,
         item_steps=ItemSteps(apparel=rule, food_at_home=food),
@@ -334,7 +334,7 @@ def test_each_food_rule_carries_its_own_note(rule):
     190904 and the files it covers included."""
     frame = mixed_frame(9)
     items = frame.assign(**{column: 0.0 for column in REPORT_COLUMNS})
-    run = prepare_out_of_pocket_bls(
+    run = prepare_item_out_of_pocket(
         items,
         2023,
         item_steps=dataclasses.replace(ItemSteps(), food_at_home=rule),
@@ -367,14 +367,14 @@ def test_replicates_reweight_the_hooked_sample(seed):
     tables = in_kind_tables(frame, seed)
     weights = half_sample_weights(frame, seed, 2)
     cpi = trending_cpi()
-    policy = BlsSamplePolicy()
+    policy = ItemSamplePolicy()
     estimates = replicate_estimates(
         frame,
         2023,
         tables,
         weights=weights,
         cpi_series=cpi,
-        normalize=bls_sample_normalizer(policy),
+        normalize=item_sample_normalizer(policy),
     )
     for position in range(3):
         sample_frame = (
@@ -382,7 +382,7 @@ def test_replicates_reweight_the_hooked_sample(seed):
             if position == 0
             else reweight(frame, weights[:, position - 1])
         )
-        run = prepare_out_of_pocket_bls(
+        run = prepare_item_out_of_pocket(
             sample_frame, 2023, policy=policy, cpi_series=cpi
         )
         assert estimates.without[position] == run.result["thresholds"]
@@ -397,13 +397,13 @@ def test_replicates_reweight_the_hooked_sample(seed):
 def test_replicates_select_the_sample_through_the_hook():
     frame = mixed_frame(11)
     weights = np.column_stack([frame["FINLWT21"].to_numpy()] * 3)
-    policy = BlsSamplePolicy.package()
+    policy = ItemSamplePolicy.package()
     hooked = replicate_estimates(
         frame,
         2023,
         weights=weights,
         cpi_series=flat_cpi(),
-        normalize=bls_sample_normalizer(policy),
+        normalize=item_sample_normalizer(policy),
     )
     default = replicate_estimates(
         frame,
@@ -418,7 +418,7 @@ def test_replicates_select_the_sample_through_the_hook():
         2023,
         weights=weights,
         cpi_series=flat_cpi(),
-        normalize=bls_sample_normalizer(),
+        normalize=item_sample_normalizer(),
     )
-    run = prepare_out_of_pocket_bls(frame, 2023, cpi_series=flat_cpi())
+    run = prepare_item_out_of_pocket(frame, 2023, cpi_series=flat_cpi())
     assert all(r == run.result["thresholds"] for r in main.without)

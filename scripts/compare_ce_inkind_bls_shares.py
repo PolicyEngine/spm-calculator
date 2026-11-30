@@ -22,7 +22,7 @@ composite CPI and with BLS's FCSUti index, and records:
   reproduce the FMLI mortgage principal and interest summaries;
 - the same replication with food, shelter and utilities rebuilt from MTBI
   records (``spm_calculator.ce_detailed_items``) on the member-file sample
-  with rent-free units (``spm_calculator.ce_bls_sample``), with each
+  with rent-free units (``spm_calculator.ce_item_sample``), with each
   deflator (``fcsuti_item_level``, the main run, and
   ``package_item_level``); the main run with each rule or sample choice
   changed alone, listed by the size of its effect; the
@@ -77,12 +77,6 @@ from scripts.replicate_ce_inkind import (
     KEEP,
     TARGETS,
     sha256,
-)
-from spm_calculator.ce_bls_sample import (
-    ROLE_COLUMNS,
-    BlsSamplePolicy,
-    load_member_roles,
-    prepare_out_of_pocket_bls,
 )
 from spm_calculator.ce_bls_shares import (
     ACCOUNTINGS,
@@ -151,6 +145,12 @@ from spm_calculator.ce_internet import (
     read_internet_costs,
     with_internet_cpi,
 )
+from spm_calculator.ce_item_sample import (
+    ROLE_COLUMNS,
+    ItemSamplePolicy,
+    load_member_roles,
+    prepare_item_out_of_pocket,
+)
 from spm_calculator.ce_threshold import (
     bls_quarter_window,
     estimate_thresholds,
@@ -174,7 +174,7 @@ CODE_PATHS = (
     *REPLICATION_CODE_PATHS,
     "spm_calculator/ce_bls_shares.py",
     "spm_calculator/ce_detailed_items.py",
-    "spm_calculator/ce_bls_sample.py",
+    "spm_calculator/ce_item_sample.py",
     "spm_calculator/published_thresholds.py",
     "scripts/compare_ce_inkind_bls_shares.py",
 )
@@ -222,7 +222,7 @@ RUNS = {
 }
 #: The main run's item-level rules and sample.
 MAIN_STEPS = ItemSteps()
-MAIN_SAMPLE = BlsSamplePolicy()
+MAIN_SAMPLE = ItemSamplePolicy()
 #: Run name -> (deflator, item-level rules, sample policy). Several of the
 #: rules and the sample are our readings or assumptions, so the names say
 #: how the runs are built, not whose method they follow.
@@ -362,16 +362,16 @@ _CURRENT = dataclasses.replace(
 #: other-property rules, so renters' owned-home (suffix 2) utilities leave
 #: there, not at ``cross_tenure``.
 CUMULATIVE = {
-    "written_definition": (_WRITTEN, BlsSamplePolicy.package()),
+    "written_definition": (_WRITTEN, ItemSamplePolicy.package()),
     "home_equity": (
         dataclasses.replace(_WRITTEN, home_equity=True),
-        BlsSamplePolicy.package(),
+        ItemSamplePolicy.package(),
     ),
     "cross_tenure": (
         dataclasses.replace(_WRITTEN, home_equity=True, cross_tenure=True),
-        BlsSamplePolicy.package(),
+        ItemSamplePolicy.package(),
     ),
-    "current_residence": (_CURRENT, BlsSamplePolicy.package()),
+    "current_residence": (_CURRENT, ItemSamplePolicy.package()),
     "sample": (_CURRENT, MAIN_SAMPLE),
     "food_at_home": (MAIN_STEPS, MAIN_SAMPLE),
 }
@@ -653,14 +653,14 @@ def item_definition_check(
     unit's MTBI home-equity amounts.
     """
     off_steps = ItemSteps.all_off()
-    before = with_home_internet_bls(
+    before = with_home_internet_item_level(
         build_detailed_items(base, records, off_steps),
         target,
         cpi,
         off_steps,
         MAIN_SAMPLE,
     ).expenditures
-    after = with_home_internet_bls(
+    after = with_home_internet_item_level(
         build_detailed_items(base, records, MAIN_STEPS),
         target,
         cpi,
@@ -1113,17 +1113,17 @@ def internet_record(
     return out
 
 
-def with_home_internet_bls(
+def with_home_internet_item_level(
     frame: pd.DataFrame,
     target: int,
     cpi: dict,
     steps: ItemSteps,
-    policy: BlsSamplePolicy,
+    policy: ItemSamplePolicy,
 ):
     """The item-level replication with home internet, on the item-level
     sample ``policy`` selects."""
     return add_home_internet(
-        prepare_out_of_pocket_bls(
+        prepare_item_out_of_pocket(
             frame, target, policy=policy, item_steps=steps, cpi_series=cpi
         ),
         cpi,
@@ -1637,7 +1637,7 @@ def main() -> None:
         main_frame = build_detailed_items(base, records, MAIN_STEPS)
         prepared = {}
         for run, (deflator, steps, policy) in ITEM_RUNS.items():
-            prepared[run] = with_home_internet_bls(
+            prepared[run] = with_home_internet_item_level(
                 main_frame
                 if steps == MAIN_STEPS
                 else build_detailed_items(base, records, steps),
@@ -1669,7 +1669,7 @@ def main() -> None:
         )
         apparel_runs = {"fmli": prepared[MAIN_RUN].expenditures}
         for name, (steps, policy) in LEAVE_ONE_OUT.items():
-            prepared_variant = with_home_internet_bls(
+            prepared_variant = with_home_internet_item_level(
                 build_detailed_items(base, records, steps),
                 target,
                 fcsuti,
@@ -1746,12 +1746,12 @@ def main() -> None:
         off = ItemSteps.all_off()
         all_off_gap[str(target)] = all_rules_off_check(
             compact_record(
-                with_home_internet_bls(
+                with_home_internet_item_level(
                     build_detailed_items(base, records, off),
                     target,
                     fcsuti,
                     off,
-                    BlsSamplePolicy.package(),
+                    ItemSamplePolicy.package(),
                 ),
                 target,
                 imputation,
@@ -1762,7 +1762,7 @@ def main() -> None:
         )
         stages = {"broad": previous}
         for name, (steps, policy) in CUMULATIVE.items():
-            prepared_stage = with_home_internet_bls(
+            prepared_stage = with_home_internet_item_level(
                 build_detailed_items(base, records, steps),
                 target,
                 fcsuti,
@@ -1929,7 +1929,7 @@ def main() -> None:
             ),
             "written_stage_check": written_checks,
             "all_rules_off_check": {
-                "sample_policy": BlsSamplePolicy.package().to_dict(),
+                "sample_policy": ItemSamplePolicy.package().to_dict(),
                 "largest_relative_difference_from_fcsuti": all_off_gap,
                 "tolerance": ALL_OFF_TOLERANCE,
             },

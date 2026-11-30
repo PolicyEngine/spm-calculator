@@ -1,8 +1,7 @@
 """An estimation sample built from the CE member file, with rent-free units.
 
-The module's names (``BlsSamplePolicy``, ``prepare_out_of_pocket_bls``) mark
-the runs it compares with BLS's thresholds; its defaults aren't BLS's sample,
-and the notes below say where they depart from published text.
+The item-level runs estimate on this sample. The notes below say where its
+defaults are our assumptions and where they depart from published text.
 
 :func:`spm_calculator.ce_threshold.normalize_ce_sample` counts every member
 under 18 as a child (FMLI's ``PERSLT18``) and drops rent-free units
@@ -29,7 +28,7 @@ second way, as research options:
   report the effect. ``CUTENURE`` 3 (owner, mortgage status not reported)
   is excluded by default and has no rows with children in 2014Q2-2025Q1.
 
-:func:`prepare_out_of_pocket_bls` runs the out-of-pocket stages on this
+:func:`prepare_item_out_of_pocket` runs the out-of-pocket stages on this
 sample and returns what
 :func:`spm_calculator.ce_inkind_stage.prepare_out_of_pocket` returns, so
 :func:`spm_calculator.ce_internet.add_home_internet` and the in-kind stage
@@ -76,13 +75,13 @@ TENURE6_POLICIES = ("exclude",)
 #: the three :data:`~spm_calculator.ce_bls_shares.TENURES` alone.
 POOLED_ONLY = "pooled_only"
 SAMPLE_LABELS = TENURES + (POOLED_ONLY,)
-ADULTS_COLUMN = "adults_bls"
-CHILDREN_COLUMN = "children_bls"
+ADULTS_COLUMN = "adults_by_role"
+CHILDREN_COLUMN = "children_by_role"
 ROLE_COLUMNS = (ADULTS_COLUMN, CHILDREN_COLUMN)
 #: ``CU_CODE`` values that count as adults at any age: unmarried partner,
 #: reference person and spouse.
 ADULT_ROLES = (0, 1, 2)
-IMPLEMENTATION = "ce-bls-sample-research-v1"
+IMPLEMENTATION = "ce-item-sample-research-v1"
 #: The construction note the package's food rule carries, and the one each
 #: item-level food rule replaces it with.
 GROCER_APPROXIMATION = (
@@ -118,7 +117,7 @@ ITEM_APPAREL_APPROXIMATIONS = {
 
 
 @dataclass(frozen=True)
-class BlsSamplePolicy:
+class ItemSamplePolicy:
     """How the sample counts members and treats tenure codes 3, 5 and 6."""
 
     unit_rule: str = "member_file"
@@ -137,7 +136,7 @@ class BlsSamplePolicy:
                 raise ValueError(f"{name} must be one of {allowed}")
 
     @classmethod
-    def package(cls) -> "BlsSamplePolicy":
+    def package(cls) -> "ItemSamplePolicy":
         """The package's own sample: FMLI counts, codes 5 and 6 out, code 3
         an owner with a mortgage."""
         return cls(
@@ -262,8 +261,8 @@ def _mass(frame: pd.DataFrame) -> dict:
     return {"rows": len(frame), "weight_sum": float(frame["FINLWT21"].sum())}
 
 
-def build_bls_sample(
-    ce: pd.DataFrame, policy: BlsSamplePolicy = BlsSamplePolicy()
+def build_item_sample(
+    ce: pd.DataFrame, policy: ItemSamplePolicy = ItemSamplePolicy()
 ) -> tuple[pd.DataFrame, dict]:
     """Select the estimation sample under ``policy``.
 
@@ -280,8 +279,8 @@ def build_bls_sample(
             outside 1-6, missing role columns, or role counts that do not
             sum to ``FAM_SIZE``.
     """
-    if not isinstance(policy, BlsSamplePolicy):
-        raise TypeError("policy must be a BlsSamplePolicy")
+    if not isinstance(policy, ItemSamplePolicy):
+        raise TypeError("policy must be an ItemSamplePolicy")
     required = ("PERSLT18", "FAM_SIZE", "FINLWT21", "CUTENURE", "ce_year")
     if policy.unit_rule == "member_file":
         required = required + ROLE_COLUMNS
@@ -392,11 +391,11 @@ def _digest(document: dict) -> str:
 def _stages(
     ce: pd.DataFrame,
     target_year: int,
-    policy: BlsSamplePolicy,
+    policy: ItemSamplePolicy,
     median_share: float,
     cpi_series: Optional[Mapping[str, pd.Series]],
 ):
-    sample, diagnostics = build_bls_sample(ce, policy)
+    sample, diagnostics = build_item_sample(ce, policy)
     expenditures, construction = construct_normalized_expenditures(
         sample, target_year, cpi_series=cpi_series
     )
@@ -404,16 +403,16 @@ def _stages(
     return diagnostics, expenditures, construction, thresholds, estimation
 
 
-def prepare_out_of_pocket_bls(
+def prepare_item_out_of_pocket(
     ce: pd.DataFrame,
     target_year: int,
     *,
-    policy: BlsSamplePolicy = BlsSamplePolicy(),
+    policy: ItemSamplePolicy = ItemSamplePolicy(),
     item_steps: Optional[ItemSteps] = None,
     median_share: float = MEDIAN_SHARE,
     cpi_series: Optional[Mapping[str, pd.Series]] = None,
 ) -> OutOfPocketRun:
-    """The out-of-pocket replication on :func:`build_bls_sample`'s sample.
+    """The out-of-pocket replication on :func:`build_item_sample`'s sample.
 
     ``ce`` holds raw FMLI rows, or :func:`spm_calculator.ce_detailed_items.build_detailed_items`
     output, in which case ``item_steps`` must name the rules it applied;
@@ -483,11 +482,11 @@ def prepare_out_of_pocket_bls(
     return OutOfPocketRun(result, expenditures, float(median_share))
 
 
-def bls_sample_normalizer(policy: BlsSamplePolicy = BlsSamplePolicy()):
+def item_sample_normalizer(policy: ItemSamplePolicy = ItemSamplePolicy()):
     """A ``normalize`` hook for
     :func:`spm_calculator.ce_replicates.replicate_estimates`."""
 
     def normalize(frame: pd.DataFrame):
-        return build_bls_sample(frame, policy)
+        return build_item_sample(frame, policy)
 
     return normalize

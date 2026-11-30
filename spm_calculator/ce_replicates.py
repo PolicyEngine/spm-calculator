@@ -395,7 +395,7 @@ def replicate_estimates(
             :func:`spm_calculator.ce_threshold.normalize_ce_sample` with
             ``youth_policy`` and ``tenure_policy``, which it then ignores;
             for example
-            :func:`spm_calculator.ce_bls_sample.bls_sample_normalizer`.
+            :func:`spm_calculator.ce_item_sample.item_sample_normalizer`.
             It takes the reweighted frame and returns the sample and its
             diagnostics.
 

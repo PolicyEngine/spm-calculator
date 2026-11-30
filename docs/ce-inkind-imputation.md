@@ -347,7 +347,7 @@ home internet included in a Hypothesis property test. It ties unit costs to the
 MTBI records in 2017Q2, 2019Q1 and 2024Q3 when those CE bundles are cached,
 and checks that replicates add home internet as the full-sample run does.
 
-`tests/test_ce_detailed_items.py` and `tests/test_ce_bls_sample.py` check
+`tests/test_ce_detailed_items.py` and `tests/test_ce_item_sample.py` check
 invariants 19–22 with Hypothesis property tests and fixtures on synthetic
 records. On every real CE quarter, the item build stops unless its records
 reproduce FMLI. For every window, the comparison script stops unless each
@@ -931,7 +931,7 @@ narrower than Garner and Munoz's (2021) footnote 1. The item-level runs,
 `package_item_level` (with the package CPI), rebuild food, shelter and
 utilities from each unit's MTBI expenditure records
 (`spm_calculator/ce_detailed_items.py`) and estimate on a sample built from
-the member file (`spm_calculator/ce_bls_sample.py`). Several of their rules
+the member file (`spm_calculator/ce_item_sample.py`). Several of their rules
 and the sample are our readings or assumptions, marked below.
 
 **Reproduction first.** Before any rule runs, each quarter's MTBI records must
@@ -1767,7 +1767,7 @@ and price it with CUUR0000SEEE03.
   replication, and BLS's written shelter, utilities and food definitions.
 - `spm_calculator/ce_detailed_items.py`: the item-level food, shelter and
   utilities rules, read from MTBI records and EXPN property codes.
-- `spm_calculator/ce_bls_sample.py`: the item-level runs' sample, from member
+- `spm_calculator/ce_item_sample.py`: the item-level runs' sample, from member
   roles, with rent-free units.
 - `spm_calculator/data/current/bls_spm_shares.xlsx`: BLS's threshold shares
   ([source](https://www.bls.gov/pir/spm/spm_shares.xlsx)).
