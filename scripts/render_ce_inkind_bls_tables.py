@@ -470,8 +470,8 @@ def render_tables(receipt: dict) -> dict[str, str]:
             "BLS corrected",
             "Replication's definitions, package CPI",
             "Replication's definitions, FCSUti index",
-            "BLS's written definitions, package CPI",
-            "BLS's written definitions, FCSUti index",
+            "BLS's written shelter, utilities and food definitions, package CPI",
+            "BLS's written shelter, utilities and food definitions, FCSUti index",
         ],
         [
             [
@@ -568,8 +568,8 @@ def render_tables(receipt: dict) -> dict[str, str]:
             "Tenure",
             "Replication's definitions, package CPI",
             "Replication's definitions, FCSUti index",
-            "BLS's written definitions, package CPI",
-            "BLS's written definitions, FCSUti index",
+            "BLS's written shelter, utilities and food definitions, package CPI",
+            "BLS's written shelter, utilities and food definitions, FCSUti index",
         ],
         [
             [
@@ -601,18 +601,22 @@ VARIANT_NAMES = {
     "food_fmli": "Food at home from 80% of UCC 790210 plus UCC 190904 on 2024Q2+ files, against FMLI's",
     "food_all_quarters": "FMLI food at home before 2023Q2, against 80% of UCC 790210 plus UCC 190904 in every quarter",
     "food_no_190904": "Food at home with UCC 190904 from 2023Q2, against 80% of UCC 790210 alone",
-    "rent_free_vacation_code_kept": "Rent-free units' utilities coded as a rented vacation property out, against kept as their own home's",
+    "rent_free_vacation_code_dropped": "Rent-free units' utilities coded as a rented vacation property: main run's rule, against all out",
+    "rent_free_vacation_code_kept": "Rent-free units' utilities coded as a rented vacation property: main run's rule, against all kept as their own home's",
+    "rent_free_vacation_code_beside_own_home": "Rent-free units' utilities coded as a rented vacation property: main run's rule, against out only beside utilities coded for their own home",
     "rent_free_unowned_code_dropped": "Rent-free units' records coded for a property neither owned nor rented kept as their own home's, against out",
     "insurance_least_current": "Insurance covering several properties at the most current one, against the least current",
     "unresolved_property_dropped": "Records whose property reference names no property kept, against out",
     "no_property_code_cross_tenure": "2024Q2+ housing items without a property code kept for every tenure, against the cross-tenure rule",
+    "apparel_groupings": "Clothing from FMLI's apparel summary, against that plus every code the CE's Interview groupings list and it leaves out",
+    "apparel_ten_codes": "Clothing from FMLI's apparel summary, against that plus the ten codes it drops at 2021Q2",
     "tenure5_renter": "Rent-free units with owners without mortgages, against renters",
     "tenure5_pooled_only": "Rent-free units with owners without mortgages, against the band alone",
     "tenure5_excluded": "Rent-free units included, against excluded",
     "unit_rule_fmli": "Member-file adults and children, against FMLI counts",
 }
 STAGE_NAMES = {
-    "written_definition": "Written definitions (pay, other lodging, vacation homes)",
+    "written_definition": "Written food, shelter and utilities definitions (pay, other lodging, vacation homes)",
     "home_equity": "+ home equity",
     "cross_tenure": "+ cross-tenure items (renters' utilities exempt until the next stage)",
     "current_residence": "+ current residence (property codes; renters' utilities for the current residence only)",
@@ -650,6 +654,25 @@ def _item_level_tables(receipt: dict) -> dict[str, str]:
                 ),
             ]
             for name in item["leave_one_out_ranking"]
+        ],
+    )
+    tables["definition_run_apparel"] = _table(
+        ["Run's choice", *years],
+        [
+            [
+                VARIANT_NAMES[name],
+                *(
+                    _by_tenure(
+                        variant["years"][y]["run_effect_percent"][
+                            "with_in_kind"
+                        ]
+                    )
+                    for y in years
+                ),
+            ]
+            for name, variant in item["definition_run_apparel"][
+                "variants"
+            ].items()
         ],
     )
     cumulative = item["cumulative"]["years"]

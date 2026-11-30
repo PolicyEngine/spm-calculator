@@ -281,8 +281,9 @@ without mortgages by 1.25%.
 10. Each threshold term's part of the gap to BLS sums to the whole gap, and
     the imputed and other terms' shares of growth beyond inflation sum to
     one.
-11. Applying BLS's written definitions lowers each unit's FCSUti by exactly
-    the amounts they remove, and a second application changes nothing.
+11. Applying BLS's written shelter, utilities and food definitions lowers
+    each unit's FCSUti by exactly the amounts they remove, and a second
+    application changes nothing.
 12. Replicate variances never fall below zero, vanish when every replicate
     equals the full sample, and stay the same when the estimate and its
     replicates shift by a common amount or the replicates change order.
@@ -308,9 +309,10 @@ without mortgages by 1.25%.
 20. Each MTBI record takes at most one removal reason, and each unit's
     threshold shelter (`SHELT` plus mortgage principal), utilities and food
     fall by exactly the dollars its removed records hold, apart from the
-    food-at-home rule's change; telephone service and clothing never change.
-21. After the main run's rules, applying BLS's written definitions changes
-    nothing.
+    food-at-home rule's change; telephone service never changes, and clothing
+    rises only by the records an apparel rule names.
+21. After the main run's rules, applying BLS's written shelter, utilities and
+    food definitions changes nothing.
 22. The member-file sample with FMLI counts, codes 5 and 6 out and code 3 as
     an owner with a mortgage reproduces the replication's out-of-pocket run
     exactly, and its adults and children sum to each unit's size.
@@ -465,7 +467,8 @@ The replication's shelter and utilities hold more than BLS's papers describe,
 and its other approximations (its CPI convention, the food allocation, the
 percentile convention and sample policies) move levels too. In the [comparison
 with BLS components](#comparison-with-bls-components), we split the gap by term
-and rerun the replication under BLS's written definitions.
+and rerun the replication under BLS's written shelter, utilities and food
+definitions.
 
 Component lifts, each component alone, in percent of the threshold with home
 internet:
@@ -803,7 +806,10 @@ Thresholds*](https://www.bls.gov/pir/spm/Garner_Brookings_Changs_10_14_20.pdf)
 loans and lines of credit, whose interest (UCCs 220313 and 880110) `SHELT` holds
 and whose principal (UCCs 830203 and 880120) the replication adds. BLS has not
 published the code behind its current thresholds, so its practice may differ
-from these sources.
+from these sources. These runs keep FMLI's apparel summary for clothing, which
+is narrower than Garner and Munoz's (2021) footnote 1 ([detailed
+records](#food-shelter-and-utilities-from-detailed-records) says how, and what
+the difference moves).
 
 In-band shelter per unit of each tenure, ours less BLS's, with the amounts these
 sources leave out in parentheses (other lodging, vacation-home principal, rent
@@ -868,7 +874,8 @@ and runs above it for owners without mortgages in 2023 and 2025. We estimate
 that imputed benefits lift all 21 above BLS, 6 of them by less than 1%, and
 raise the mean absolute gap from 1.11 to 1.76%. Under the replication's own
 definitions, we estimate that they raise it from 1.35 to 4.00%, and with BLS's
-index and BLS's written definitions, from 0.88 to 2.09%.
+index and BLS's written shelter, utilities and food definitions, from 0.88 to
+2.09%.
 
 Each term's part of the gap under these definitions, in percentage points of
 BLS's threshold, with Other spread:
@@ -988,16 +995,23 @@ groupings), and renters and rent-free units alone carry 230144 (in `RNTXRP`) and
 
 **Rent-free units' property codes.** Rent-free units report utilities under the
 CE's codes for a rented vacation property (`WHATPROP` 42) and for a property
-neither owned nor rented (43). The main run follows the first code's label: those
-utilities leave with vacation homes, as every unit's do. We assume a rent-free
-unit's own home carries the second, so its utilities at 43 and its repair and
-maintenance records at `CRMPROPI` 99 ("Property not owned or rented by CU")
-count as its current home, with the current-residence rule on or off. The files
-leave room for another reading of 42: of the 2,275 rent-free unit-quarters with
-utilities in 2014Q2–2025Q1, 710 report 42, and 650 of those report neither 43 nor
-40 ("Rented sample unit"). `rent_free_vacation_code_kept` counts 42 as a rent-free
-unit's own home, and `rent_free_unowned_code_dropped` treats 43 and 99 as another
-property; both keep rent-free units in the sample.
+neither owned nor rented (43). We assume a rent-free unit's own home carries the
+second, so its utilities at 43 and its repair and maintenance records at
+`CRMPROPI` 99 ("Property not owned or rented by CU") count as its current home,
+with the current-residence rule on or off. For the first, the main run follows the
+code's label: those utilities leave with vacation homes, as every unit's do. The
+[2015 questionnaire](https://www.bls.gov/cex/capi/2015/csxsection4d.htm) lists
+both as answers to "Which property was the bill for?", and neither it nor the CE
+dictionary says which one a unit that neither owns nor rents gives its own home.
+Of the 2,282 rent-free unit-quarters with utility records in 2014Q2–2025Q1, 710
+have one coded 42; 650 of those have none coded 43 or 40 ("Rented sample unit"),
+57 have one coded 43 and 3 have one coded 40. Rent-free units hold 4,325 of the
+8,502 utility records coded 42 (3,528 of the 242,295 unit-quarters are rent-free).
+`rent_free_vacation_code_kept` counts 42 as a rent-free unit's own home,
+`rent_free_vacation_code_beside_own_home` drops it only in a unit-quarter that
+also reports utilities coded 43 or for the unit's current residence, and
+`rent_free_unowned_code_dropped` treats 43 and 99 as another property. All three
+keep rent-free units in the sample.
 
 **Renters' utilities.** Garner and Munoz (2021, footnote 1) count renters'
 utilities for any property but a rented vacation home, and
@@ -1024,18 +1038,41 @@ holds the usual weekly food-at-home answer. The `food_no_190904` variant
 drops 190904 from 2023Q2, and `food_all_quarters` applies 80% of 790210
 plus 190904 in every quarter.
 
-**Restaurant alcohol and clothing.** Garner and Munoz (2021, footnote 1) count
-no alcoholic beverages, and count all goods and services the CE identifies as
-apparel. The files fall short of both. From 2023Q2, the Interview asks about
-dining out with alcohol included (UCC 790400) and carries no separate amount, so
-food away from home includes restaurant alcohol in 4 of the 20 quarters of the
-2024 thresholds and 8 of the 2025 thresholds. From 2021Q2, FMLI's apparel summary
-(`APPAR`) sums UCCs 720110, 720210 and 720310 alone, while the CE's [Interview
-groupings](https://www.bls.gov/cex/pumd/stubs.zip) for 2021–2024 also list ten
-other apparel UCCs (420115, 430110, 430120, 440110, 440120, 440130, 440140,
-440150, 440210 and 440900). The runs read `APPAR`, so their clothing leaves
-those ten out in 4, 8, 12 and 16 of the 20 quarters of the 2022, 2023, 2024 and
-2025 thresholds. No run measures either effect.
+**Clothing.** Every run takes clothing from FMLI's apparel summary (`APPAR`),
+which the item-level build leaves alone. That is our assumption, and it departs
+from Garner and Munoz (2021, footnote 1), who count "all the goods and services
+identified as 'apparel' by the CE Division" and name jewelry, shoe repair,
+apparel laundry and dry cleaning, and clothing storage; they name no variable or
+UCC. The CE's [Interview groupings](https://www.bls.gov/cex/pumd/stubs.zip) list
+the UCCs under "Apparel and services" for each collection year through 2024, and
+`APPAR` leaves some of them out in every quarter from 2014Q2 to 2025Q1:
+
+- Through 2021Q1, it leaves out UCCs 360420, 370125 and 380315 (men's, boys' and
+  women's shirts and sweaters), which the 2014–2021 groupings list.
+- From 2021Q2, it sums UCCs 720110, 720210 and 720310 alone (the CE dictionary
+  dates that formula to 2022Q2). It leaves out the ten UCCs the groupings list
+  under "Other apparel products and services" (420115, 430110, 430120, 440110,
+  440120, 440130, 440140, 440150, 440210 and 440900), and men's suits (360110).
+  The 2021 groupings list 360110 with no end quarter, the 2022–2024 files don't
+  list it, and MTBI carries it through 2025Q1.
+
+The loader stops unless each unit's `APPAR` equals its records for the quarter's
+other listed UCCs, so adding these counts no dollar twice. `apparel_groupings`
+adds all of them, 360110 included, and `apparel_ten_codes` adds the ten alone, so
+it moves nothing in the 2019–2021 thresholds. We report both against the main run
+and against `fcsuti_bls_definition`, whose clothing is `APPAR` too. We add 420115
+(sewing materials, "includes household items" in its title) because the groupings
+list it; footnote 1 doesn't name it. Five of slide 40's eight "additional
+refinements" (watches, jewelry, watch and jewelry repair, clothing rental and
+clothing storage) are among the ten. `APPAR`'s own formula leaves them out from
+2021Q2. No rule of ours applies the slide's refinements, and no public BLS source
+we found says BLS adopted them.
+
+**Restaurant alcohol.** Garner and Munoz (2021, footnote 1) count no alcoholic
+beverages. From 2023Q2, the Interview asks about dining out with alcohol included
+(UCC 790400) and carries no separate amount, so food away from home includes
+restaurant alcohol in 4 of the 20 quarters of the 2024 thresholds and 8 of the
+2025 thresholds. No run measures the effect.
 
 **Sample.** We assume member roles set the adult and child counts: reference
 persons, spouses and unmarried partners count as adults at any age, every
@@ -1066,6 +1103,10 @@ unless:
   food fall by exactly the dollars its removed records hold, summed from the
   records (food also moves by the food-at-home rule), its home internet does not
   move, and its home-equity records alone equal what `read_home_equity` reads;
+- under each clothing alternative, on the main run and on
+  `fcsuti_bls_definition`, each unit's clothing rises by exactly its records for
+  the UCCs the alternative names, no other component moves, and the ten UCCs add
+  nothing before 2021Q2 (`apparel_rule_check`);
 - the item-level path with every rule off, on the package's sample,
   reproduces the `fcsuti` run at all three stages and in every implicate, to
   within one part in a billion;
@@ -1096,10 +1137,15 @@ percent of the threshold with home internet and in-kind benefits, renter / owner
 with mortgage / owner without mortgage, ranked by mean absolute effect. Turning a
 rule off lets its records fall to the next rule that matches, so each row
 measures what that rule alone removes, and the rows need not add to the
-cumulative path. The current-residence row also drops the current-home
+cumulative path. Every row re-estimates the band, so it includes rank shifts. The current-residence row also drops the current-home
 shield for codes 1–4, so it measures the property-code rules as a whole:
 
 [receipt: item_level_effects]
+
+The written-definition run's (`fcsuti_bls_definition`) clothing against the same
+two alternatives, in the same units:
+
+[receipt: definition_run_apparel]
 
 One fixed path from the replication's own definitions to the main run, each
 stage's effect on the one before, in the same units. Renters keep every
@@ -1215,7 +1261,8 @@ deflator:
 | Owner with mortgage | +21.61% | +20.96% | +22.22% | +20.90% | +22.15% |
 | Owner without mortgage | +20.63% | +21.50% | +21.84% | +18.59% | +20.11% |
 
-Using BLS's written definitions and BLS's index, we estimate 2022–2025 growth
+Using BLS's written shelter, utilities and food definitions and BLS's index, we
+estimate 2022–2025 growth
 with home internet and benefits within 1.2 points of BLS's for every tenure.
 
 ## Sampling uncertainty
@@ -1402,11 +1449,12 @@ implicates' spread supplies 45–55% of each rise's variance.
 
 ## Limitations
 
-- The item-level runs read our mapping of CE expenditure-file property codes
-  to the current residence, leave out ten apparel UCCs from 2021Q2 and keep
-  restaurant alcohol from 2023Q2 ([detailed
-  records](#food-shelter-and-utilities-from-detailed-records)), and the rental-assistance imputation's paid rent
-  still includes rent for rented units other than the one the CE interviewed
+- Every run's clothing is FMLI's apparel summary, which is narrower than Garner
+  and Munoz (2021, footnote 1) in every quarter. The item-level runs read our
+  mapping of CE expenditure-file property codes to the current residence and
+  keep restaurant alcohol from 2023Q2 ([detailed
+  records](#food-shelter-and-utilities-from-detailed-records)), and the
+  rental-assistance imputation's paid rent still includes rent for rented units other than the one the CE interviewed
   (`SAMP_UN` 2), which those runs remove from shelter.
 - BLS has not published its imputation code. Our models follow its
   methods page, and their covariates differ from the set Garner and Gudrais
@@ -1461,7 +1509,8 @@ implicates' spread supplies 45–55% of each rise's variance.
   and FNS dates six others and DC after it. With each state's own date, we
   estimate that the 2021–2025 thresholds move by −\$9 to +\$19.
 - BLS's written shelter, utilities and food definitions come from Garner and
-  Munoz (2021) and slide 40 of Garner (2020). BLS's thresholds also carry later refinements and corrections,
+  Munoz (2021) and slide 40 of Garner (2020); clothing in those runs stays
+  FMLI's apparel summary. BLS's thresholds also carry later refinements and corrections,
   so its current practice may differ. FMLI's vacation-home utility summaries
   leave out coal, wood and other fuels for vacation homes, so the definition
   runs keep those fuels.
@@ -1602,7 +1651,9 @@ hold full year records, with `band_item_pieces` beside `band_pieces`. Its
 (`definition_check`, whose `mtbi_items` counts linked records by section and
 `member_roles` counts members and code-3 units), each leave-one-out variant's thresholds at the three
 stages and the main run's effect over it (`leave_one_out`, ranked in
-`leave_one_out_ranking`), the cumulative path (`cumulative`, whose `order`
+`leave_one_out_ranking`), the clothing alternatives on
+`fcsuti_bls_definition` (`definition_run_apparel`) and their unit-level gate
+(`apparel_rule_check`), the cumulative path (`cumulative`, whose `order`
 lists the stages in path order, since the receipt's keys are sorted), the
 path with every rule off against the `fcsuti` run (`all_rules_off_check`),
 and the written-definition-plus-home-equity stage against

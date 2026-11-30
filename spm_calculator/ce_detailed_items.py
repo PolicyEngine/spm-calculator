@@ -63,7 +63,9 @@ For rent-free units (``CUTENURE`` 5) the shield applies whatever
 nor rented (utilities at ``WHATPROP`` 43 and repair and maintenance records
 at ``CRMPROPI`` 99) count as the current home: we assume a rent-free unit's
 own home carries that code. Records coded for a rented vacation property
-(``WHATPROP`` 42) leave as vacation, as they do for every unit. Each has a
+(``WHATPROP`` 42) leave as vacation, as they do for every unit; two
+alternatives keep them all as the unit's own home, or drop them only in a
+unit-quarter that also reports utilities coded for its own home. Each has a
 switch (``rent_free_unowned``, ``rent_free_vacation``).
 
 Turning a rule off lets its records fall to the next rule that matches, so
@@ -137,8 +139,14 @@ REMOVAL_REASONS = REASONS[1:]
 
 #: How a rent-free unit's records coded for a rented vacation property
 #: (``WHATPROP`` 42) and for a property neither owned nor rented
-#: (``WHATPROP`` 43, ``CRMPROPI`` 99) count.
-RENT_FREE_VACATION_RULES = ("vacation", "current")
+#: (``WHATPROP`` 43, ``CRMPROPI`` 99) count. The first field's third rule
+#: counts code 42 as a vacation property only in a unit-quarter that also
+#: reports utilities for its own home.
+RENT_FREE_VACATION_RULES = (
+    "vacation",
+    "current",
+    "vacation_beside_own_home",
+)
 RENT_FREE_UNOWNED_RULES = ("current", "other_property")
 #: Which property an insurance policy covering several takes.
 INSURANCE_PRECEDENCES = ("most_current", "least_current")
@@ -146,6 +154,10 @@ INSURANCE_PRECEDENCES = ("most_current", "least_current")
 UNRESOLVED_PROPERTY_RULES = ("keep", "drop")
 #: Whether the cross-tenure rule reaches :data:`NO_PROPERTY_CODE_UCCS`.
 NO_PROPERTY_CODE_RULES = ("keep", "cross_tenure")
+#: Clothing: FMLI's apparel summary, that plus every code the CE's Interview
+#: groupings list under apparel and it leaves out, or that plus the ten
+#: codes the summary drops at :data:`APPAREL_BREAK`.
+APPAREL_RULES = ("fmli", "groupings", "ten_codes")
 
 # --- UCC sets -------------------------------------------------------------
 # fmt: off
@@ -201,6 +213,36 @@ _WATRPS_A = (
     270902, 270903, 270904,
 )
 _WATRPS_C = _WATRPS_A + (270906, 270907)
+#: Every code the 2014-2021 Interview groupings list under "Apparel and
+#: services" and not as new in 2021Q2. The 2014 file's 360340, 360410,
+#: 370120, 370130, 380312, 380313, 420110 and 420120 appear in no later file.
+_APPAREL_LISTED = (
+    360110, 360120, 360210, 360311, 360312, 360320, 360330, 360340, 360350,
+    360360, 360410, 360420, 360513, 360901, 360902, 370110, 370120, 370125,
+    370130, 370211, 370212, 370213, 370220, 370311, 370314, 370360, 370902,
+    370903, 370904, 380110, 380210, 380311, 380312, 380313, 380315, 380320,
+    380333, 380340, 380360, 380410, 380420, 380430, 380510, 380901, 380902,
+    380903, 390110, 390120, 390210, 390223, 390230, 390310, 390321, 390322,
+    390360, 390901, 390902, 400110, 400210, 400220, 400310, 410110, 410120,
+    410130, 410140, 410901, 420110, 420115, 420120, 430110, 430120, 440110,
+    440120, 440130, 440140, 440150, 440210, 440900,
+)
+#: Men's, boys' and women's shirts and sweaters, which FMLI's apparel
+#: summary leaves out through 2021Q1.
+APPAREL_SHIRT_UCCS = (360420, 370125, 380315)
+#: The ten codes of "Other apparel products and services" (sewing materials,
+#: watches, jewelry, shoe repair, laundry and dry cleaning, alterations,
+#: clothing rental, watch and jewelry repair, storage), which the summary
+#: leaves out from 2021Q2.
+APPAREL_TEN_UCCS = (
+    420115, 430110, 430120, 440110, 440120, 440130, 440140, 440150, 440210,
+    440900,
+)
+#: Men's suits, which the summary also leaves out from 2021Q2. The 2021
+#: groupings list the code; the 2022-2024 files don't, though MTBI does.
+APPAREL_SUITS_UCCS = (360110,)
+#: The codes FMLI's apparel summary sums from 2021Q2.
+APPAREL_GLOBAL_UCCS = (720110, 720210, 720310)
 _FDXMAP_A = (190901, 190902, 190903, 790410, 790430)
 _FDXMAP_B = (190902, 190903, 190905, 790400)
 _COMMON = {
@@ -258,9 +300,19 @@ LEAF_UCCS = {
 NEGATED_LEAVES = ("EMRTPNO", "MRTPRNO")
 UTILITY_LEAVES = ("ELCTRC", "NTLGAS", "FULOIL", "OTHFLS", "WATRPS")
 OWNED_HOME_LEAVES = ("MRTINT", "PROPTX", "MRPINS", "EMRTPNO")
+#: The leaf of apparel records FMLI's apparel summary leaves out. They sit
+#: outside :data:`LEAF_UCCS`: no reproduction target sums them and no rule
+#: removes them.
+APPAREL_LEAF = "apparel_omitted"
 LEAVES = tuple(
-    sorted({leaf for table in LEAF_UCCS.values() for leaf in table})
+    sorted(
+        {leaf for table in LEAF_UCCS.values() for leaf in table}
+        | {APPAREL_LEAF}
+    )
 )
+#: The first collection quarter whose FMLI apparel summary sums
+#: :data:`APPAREL_GLOBAL_UCCS` alone.
+APPAREL_BREAK = (2021, 2)
 #: Summaries that sum leaves, by vintage where they differ.
 COMPOSITES = {
     "FDAWAY": ("FDXMAP", "FDMAP"),
@@ -343,6 +395,7 @@ REPORT_COLUMNS = (
         "item_food_at_home_change",
         "item_no_property_code_kept",
         "item_unclassified_kept",
+        "item_apparel_outside_summary",
     )
 )
 
@@ -380,6 +433,23 @@ def vintage(year: int, quarter: int) -> str:
     return "B" if key < (2024, 2) else "C"
 
 
+def apparel_uccs(year: int, quarter: int) -> tuple[tuple, tuple]:
+    """A collection quarter's apparel codes: those FMLI's summary sums, and
+    those the CE's Interview groupings list and the summary leaves out.
+
+    The groupings are read by collection year; 2025Q1 takes 2024's, since
+    the CE publishes none for 2025. Men's suits (360110) count in every
+    quarter from 2021Q2: the 2021 groupings list the code with no end
+    quarter, the 2022-2024 files list it nowhere, and MTBI carries it.
+    """
+    if (int(year), int(quarter)) >= APPAREL_BREAK:
+        return APPAREL_GLOBAL_UCCS, APPAREL_TEN_UCCS + APPAREL_SUITS_UCCS
+    return (
+        tuple(u for u in _APPAREL_LISTED if u not in APPAREL_SHIRT_UCCS),
+        APPAREL_SHIRT_UCCS,
+    )
+
+
 # --- Switches -------------------------------------------------------------
 @dataclass(frozen=True)
 class ItemSteps:
@@ -394,14 +464,20 @@ class ItemSteps:
     of its 790210 within half a cent, so ``"from_2024q2"`` gives 80 percent
     of 790210 plus 190904 on every file from 2023Q2.
 
-    The last five fields hold assumptions about property codes, each with
-    one alternative: ``rent_free_vacation`` and ``rent_free_unowned`` class
-    a rent-free unit's records coded 42 and 43 (or ``CRMPROPI`` 99);
+    The five property-code fields hold readings and assumptions with
+    alternatives: ``rent_free_vacation`` and ``rent_free_unowned`` class a
+    rent-free unit's records coded 42 and 43 (or ``CRMPROPI`` 99);
     ``insurance_precedence`` picks the property a policy covering several
     takes; ``unresolved_property`` says whether a record whose property
     reference names no property we can class leaves with other property;
     ``no_property_code`` says whether the cross-tenure rule reaches
     :data:`NO_PROPERTY_CODE_UCCS`.
+
+    ``apparel`` sets clothing: FMLI's apparel summary (``"fmli"``, our
+    assumption), that plus every code the CE's Interview groupings list
+    under apparel and it leaves out (``"groupings"``, see
+    :func:`apparel_uccs`), or that plus the ten codes it drops at 2021Q2
+    (``"ten_codes"``).
     """
 
     pay: bool = True
@@ -419,6 +495,7 @@ class ItemSteps:
     insurance_precedence: str = "most_current"
     unresolved_property: str = "keep"
     no_property_code: str = "keep"
+    apparel: str = "fmli"
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -439,6 +516,7 @@ class ItemSteps:
             ("insurance_precedence", INSURANCE_PRECEDENCES),
             ("unresolved_property", UNRESOLVED_PROPERTY_RULES),
             ("no_property_code", NO_PROPERTY_CODE_RULES),
+            ("apparel", APPAREL_RULES),
         ):
             if getattr(self, name) not in allowed:
                 raise ValueError(f"{name} must be one of {allowed}")
@@ -731,7 +809,9 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         The records (``ce_year``, ``ce_quarter``, ``NEWID``, ``UCC``,
         ``leaf``, ``amount`` as an outlay, ``expn_class`` and
         ``expn_class_least`` codes), less the food-away and telephone
-        records no rule reads, and a record of the checks: units, records,
+        records no rule reads, with the apparel records outside FMLI's
+        apparel summary (:data:`APPAREL_LEAF`), and a record of the checks:
+        units, records,
         the largest gap per summary, linked records by EXPN section, shelter and
         utility records and dollars outside every EXPN section by leaf,
         records by class and, on vintage B files, the largest gap between
@@ -743,7 +823,8 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             in ``fmli``, a nonfinite cost, a summary the records miss, an
             unlinked record in an EXPN section, an EXPN code outside the
             dictionary, a shelter or utility record from a section outside
-            :data:`EXPN_SECTIONS` and :data:`OTHER_SECTIONS`, or, on a
+            :data:`EXPN_SECTIONS` and :data:`OTHER_SECTIONS`, an apparel
+            record or summary :func:`_apparel_records` refuses, or, on a
             vintage B file, a unit whose UCC 790240 misses 80 percent of
             its 790210.
     """
@@ -763,6 +844,7 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     if not newids.is_unique:
         raise ValueError(f"{member}: NEWID repeats")
     leaf_of = {ucc: leaf for leaf, uccs in table.items() for ucc in uccs}
+    newids = newids.astype(np.int64)
     with zipfile.ZipFile(bundle) as archive:
         target = mtbi_member(member)
         with archive.open(target) as handle:
@@ -773,6 +855,9 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
                 low_memory=False,
             )
         mtbi = numeric_keys(mtbi, [*_KEYS, "UCC"])
+        apparel, apparel_check = _apparel_records(
+            mtbi, newids, fmli, member, year, quarter
+        )
         mtbi = mtbi.loc[mtbi["UCC"].isin(list(leaf_of))].reset_index(drop=True)
         classes, expn_check = expn_classes(archive, bundle_year, year, quarter)
     cost = pd.to_numeric(mtbi["COST"], errors="raise").to_numpy(dtype=float)
@@ -780,7 +865,6 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         raise ValueError(f"{target}: costs must be finite")
     if mtbi["NEWID"].isna().any():
         raise ValueError(f"{target}: a record lacks its NEWID")
-    newids = newids.astype(np.int64)
     record_unit = mtbi["NEWID"].to_numpy(dtype=np.int64)
     unknown = pd.Index(record_unit).difference(pd.Index(newids.to_numpy()))
     if len(unknown):
@@ -914,6 +998,7 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             "expn_class_least": least[keep],
         }
     )
+    records = pd.concat([records, apparel], ignore_index=True)
     check = {
         "quarter": f"{year}Q{quarter}",
         "vintage": vintage(year, quarter),
@@ -929,9 +1014,90 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             name: int((expn == code).sum())
             for code, name in enumerate(EXPN_CLASSES)
         },
+        "apparel": apparel_check,
         **expn_check,
     }
     return records, check
+
+
+def _apparel_records(
+    mtbi: pd.DataFrame,
+    newids: pd.Series,
+    fmli: pd.DataFrame,
+    member: str,
+    year: int,
+    quarter: int,
+) -> tuple[pd.DataFrame, dict]:
+    """A quarter's apparel records outside FMLI's apparel summary, as
+    :data:`APPAREL_LEAF` records, and a record of the check.
+
+    :func:`apparel_uccs` splits the quarter's listed codes into those the
+    summary sums and those it leaves out. The first must reproduce the
+    summary for every unit within :data:`REPRODUCTION_TOLERANCE`, so adding
+    the second counts no dollar twice.
+
+    Raises:
+        ValueError: On a missing summary, a nonfinite cost, a unit not in
+            ``newids``, a record of an apparel code the quarter's lists
+            leave out, or a unit whose summary the codes miss.
+    """
+    summed, omitted = apparel_uccs(year, quarter)
+    known = {*_APPAREL_LISTED, *APPAREL_GLOBAL_UCCS}
+    rows = mtbi.loc[mtbi["UCC"].isin(list(known)), ["NEWID", "UCC", "COST"]]
+    ucc = rows["UCC"].to_numpy(dtype=np.int64)
+    cost = pd.to_numeric(rows["COST"], errors="raise").to_numpy(dtype=float)
+    if not np.isfinite(cost).all():
+        raise ValueError(f"{member}: apparel costs must be finite")
+    stray = sorted({int(u) for u in ucc} - {*summed, *omitted})
+    if stray:
+        raise ValueError(
+            f"{member}: apparel records carry UCCs {stray}, which the "
+            "quarter's lists leave out"
+        )
+    units = pd.Index(newids.to_numpy())
+    position = units.get_indexer(rows["NEWID"].to_numpy(dtype=np.int64))
+    if (position < 0).any():
+        raise ValueError(f"{member}: apparel records name unknown units")
+    pq, cq = pair("APPAR")
+    if pq not in fmli or cq not in fmli:
+        raise ValueError(f"{member} lacks {pq}/{cq}")
+    summary = (
+        pd.to_numeric(fmli[pq], errors="coerce").fillna(0.0)
+        + pd.to_numeric(fmli[cq], errors="coerce").fillna(0.0)
+    ).to_numpy(dtype=float)
+    use = np.isin(ucc, summed)
+    gap = np.abs(
+        np.bincount(position[use], weights=cost[use], minlength=len(units))
+        - summary
+    )
+    over = int((gap > REPRODUCTION_TOLERANCE).sum())
+    if over:
+        raise ValueError(
+            f"{member}: MTBI apparel records miss FMLI's summary for {over} "
+            f"units beyond {REPRODUCTION_TOLERANCE} dollars"
+        )
+    out = ~use
+    records = pd.DataFrame(
+        {
+            "ce_year": np.int16(year),
+            "ce_quarter": np.int8(quarter),
+            "NEWID": rows["NEWID"].to_numpy(dtype=np.int64)[out],
+            "UCC": ucc[out].astype(np.int32),
+            "leaf": pd.Categorical(
+                [APPAREL_LEAF] * int(out.sum()), categories=LEAVES
+            ),
+            "amount": cost[out],
+            "expn_class": np.int8(_CLASS["none"]),
+            "expn_class_least": np.int8(_CLASS["none"]),
+        }
+    )
+    return records, {
+        "largest_unit_gap_dollars": float(gap.max(initial=0.0)),
+        "records_outside_summary": {
+            str(code): int((ucc[out] == code).sum()) for code in omitted
+        },
+        "dollars_outside_summary": float(cost[out].sum()),
+    }
 
 
 # --- Tagging and write-back ----------------------------------------------
@@ -975,6 +1141,7 @@ def home_class(
     expn_class: np.ndarray,
     cutenure: np.ndarray,
     steps: "ItemSteps" = None,
+    beside_own_home: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Each record's ``home_class`` code (:data:`HOME_CLASSES`).
 
@@ -982,20 +1149,56 @@ def home_class(
     records coded for a property neither owned nor rented (utilities and
     repair and maintenance records alike) count as the current home, and
     ``rent_free_vacation`` whether records coded for a rented vacation
-    property do.
+    property do: never, always, or only in a unit-quarter without
+    utilities for its own home (``beside_own_home`` marks the others'
+    records; see :func:`own_home_reported`).
     """
     steps = ItemSteps() if steps is None else steps
     out = _HOME_OF[np.asarray(expn_class, dtype=np.int64)].copy()
     rent_free = np.asarray(cutenure) == 5
-    current = [
-        _CLASS[name]
-        for name, rule in (
-            ("rented_vacation", steps.rent_free_vacation),
-            ("not_owned_or_rented", steps.rent_free_unowned),
-        )
-        if rule == "current"
-    ]
-    out[rent_free & np.isin(expn_class, current)] = _HOME["current"]
+    vacation_code = rent_free & (expn_class == _CLASS["rented_vacation"])
+    if steps.rent_free_vacation == "current":
+        out[vacation_code] = _HOME["current"]
+    elif steps.rent_free_vacation == "vacation_beside_own_home":
+        if beside_own_home is None:
+            raise ValueError(
+                "vacation_beside_own_home needs the unit-quarters that "
+                "report their own home's utilities"
+            )
+        out[vacation_code & ~beside_own_home] = _HOME["current"]
+    if steps.rent_free_unowned == "current":
+        out[rent_free & (expn_class == _CLASS["not_owned_or_rented"])] = _HOME[
+            "current"
+        ]
+    return out
+
+
+def own_home_reported(
+    records: pd.DataFrame, cutenure: np.ndarray
+) -> np.ndarray:
+    """Whether each rent-free unit's record shares its unit-quarter with a
+    utility record coded for the unit's own home: a property neither owned
+    nor rented (``WHATPROP`` 43) or the unit's current residence (40, "Rented
+    sample unit", or an owned home coded current). It reads the codes
+    alone, whatever :attr:`ItemSteps.rent_free_unowned` says."""
+    out = np.zeros(len(records), dtype=bool)
+    rent_free = np.asarray(cutenure) == 5
+    if not rent_free.any():
+        return out
+    part = records.loc[rent_free]
+    unit = pd.MultiIndex.from_arrays(
+        [
+            part[c].to_numpy(dtype=np.int64)
+            for c in ("ce_year", "ce_quarter", "NEWID")
+        ]
+    )
+    own = np.isin(
+        part["leaf"].astype(str).to_numpy(), UTILITY_LEAVES
+    ) & np.isin(
+        part["expn_class"].to_numpy(),
+        [_CLASS["not_owned_or_rented"], _CLASS["current"]],
+    )
+    out[rent_free] = unit.isin(unit[own])
     return out
 
 
@@ -1013,7 +1216,16 @@ def tag_records(
     owner = np.isin(tenure, OWNER_CODES)
     renter = tenure == 4
     rent_free = tenure == 5
-    home = home_class(expn, tenure, steps)
+    home = home_class(
+        expn,
+        tenure,
+        steps,
+        (
+            own_home_reported(records, tenure)
+            if steps.rent_free_vacation == "vacation_beside_own_home"
+            else None
+        ),
+    )
     # For codes 1-4 the shield sits on the current-residence switch, so
     # turning it off drops every use of the property codes; rent-free units
     # keep theirs, which follow the code-5 sample switch.
@@ -1074,6 +1286,8 @@ def tag_records(
     ).astype(np.int8)
     if np.isin(ucc[reason > 0], TELEPHONE_UCCS).any():
         raise AssertionError("A property rule tagged telephone service")
+    if (leaf[reason > 0] == APPAREL_LEAF).any():
+        raise AssertionError("A rule tagged an apparel record")
     return reason
 
 
@@ -1112,6 +1326,87 @@ def window_records(records: Mapping, quarters) -> pd.DataFrame:
     return pd.concat([records[q] for q in quarters], ignore_index=True)
 
 
+def _unit_rows(frame: pd.DataFrame, records: pd.DataFrame) -> np.ndarray:
+    """Each record's row in ``frame``."""
+    frame_key, record_key = (
+        pd.MultiIndex.from_arrays(
+            [
+                pd.to_numeric(table[c], errors="raise").to_numpy(
+                    dtype=np.int64
+                )
+                for c in ("ce_year", "ce_quarter", "NEWID")
+            ]
+        )
+        for table in (frame, records)
+    )
+    if not frame_key.is_unique:
+        raise ValueError("Units repeat within a quarter")
+    row = frame_key.get_indexer(record_key)
+    if (row < 0).any():
+        raise ValueError(
+            f"{int((row < 0).sum())} records name units not in the frame"
+        )
+    return row
+
+
+def apparel_dollars(
+    frame: pd.DataFrame, records: pd.DataFrame, rule: str
+) -> np.ndarray:
+    """Each unit's three-month dollars an apparel rule adds to FMLI's
+    summary (:data:`APPAREL_RULES`).
+
+    Raises:
+        ValueError: On an unknown rule.
+        AssertionError: If an :data:`APPAREL_LEAF` record's code is one its
+            collection quarter's summary already sums.
+    """
+    if rule not in APPAREL_RULES:
+        raise ValueError(f"apparel must be one of {APPAREL_RULES}")
+    outside = records.loc[(records["leaf"] == APPAREL_LEAF).to_numpy()]
+    ucc = outside["UCC"].to_numpy()
+    first_year, first_quarter = APPAREL_BREAK
+    after = (
+        outside["ce_year"].to_numpy(dtype=np.int64) * 10
+        + outside["ce_quarter"].to_numpy(dtype=np.int64)
+    ) >= first_year * 10 + first_quarter
+    ten = after & np.isin(ucc, APPAREL_TEN_UCCS)
+    listed = (
+        ten
+        | (after & np.isin(ucc, APPAREL_SUITS_UCCS))
+        | (~after & np.isin(ucc, APPAREL_SHIRT_UCCS))
+    )
+    if not listed.all():
+        raise AssertionError("An apparel record sits inside FMLI's summary")
+    use = {
+        "fmli": np.zeros(len(outside), dtype=bool),
+        "ten_codes": ten,
+        "groupings": listed,
+    }[rule]
+    return np.bincount(
+        _unit_rows(frame, outside)[use],
+        weights=outside["amount"].to_numpy(dtype=float)[use],
+        minlength=len(frame),
+    ).astype(float)
+
+
+def add_apparel(
+    frame: pd.DataFrame, records: pd.DataFrame, rule: str
+) -> pd.DataFrame:
+    """``frame`` with a rule's apparel dollars added to this quarter's
+    ``APPAR`` column; units with none keep theirs untouched."""
+    added = apparel_dollars(frame, records, rule)
+    out = frame.copy()
+    if rule == "fmli":
+        return out
+    _, cq = pair("APPAR")
+    if cq not in out:
+        raise ValueError(f"The apparel rule needs {cq}")
+    have = added != 0
+    base = pd.to_numeric(out[cq], errors="coerce").to_numpy(dtype=float)
+    out[cq] = np.where(have, np.nan_to_num(base) + added, base)
+    return out
+
+
 def build_detailed_items(
     frame: pd.DataFrame, records: pd.DataFrame, steps: ItemSteps
 ) -> pd.DataFrame:
@@ -1134,7 +1429,8 @@ def build_detailed_items(
     utility memos, whose kept amounts ``UTIL`` holds. The
     :data:`~spm_calculator.ce_bls_shares.HOME_EQUITY_INPUTS` columns hold
     the kept home-equity amounts. The food rule writes ``FOOD`` for every
-    row and sets ``GROCER`` missing. ``TELEPH`` and ``APPAR`` stay.
+    row and sets ``GROCER`` missing. ``TELEPH`` stays, and so does ``APPAR``
+    unless ``apparel`` adds the codes it leaves out (:func:`add_apparel`).
 
     Returns:
         A copy of ``frame`` with those columns and :data:`REPORT_COLUMNS`.
@@ -1149,26 +1445,7 @@ def build_detailed_items(
     if missing:
         raise ValueError(f"The item build needs FMLI columns {missing}")
     n = len(frame)
-    key = pd.MultiIndex.from_arrays(
-        [
-            pd.to_numeric(frame[c], errors="raise").to_numpy(dtype=np.int64)
-            for c in ("ce_year", "ce_quarter", "NEWID")
-        ]
-    )
-    if not key.is_unique:
-        raise ValueError("Units repeat within a quarter")
-    row = key.get_indexer(
-        pd.MultiIndex.from_arrays(
-            [
-                records[c].to_numpy(dtype=np.int64)
-                for c in ("ce_year", "ce_quarter", "NEWID")
-            ]
-        )
-    )
-    if (row < 0).any():
-        raise ValueError(
-            f"{int((row < 0).sum())} records name units not in the frame"
-        )
+    row = _unit_rows(frame, records)
     cutenure = pd.to_numeric(frame["CUTENURE"], errors="coerce").to_numpy(
         dtype=float
     )
@@ -1195,7 +1472,7 @@ def build_detailed_items(
     if np.abs(leaf_total - reason_total).max(initial=0.0) > 1e-6:
         raise AssertionError("Removed dollars by leaf and by reason differ")
 
-    out = frame.copy()
+    out = add_apparel(frame, records, steps.apparel)
     kept = {
         "MRTINT": _total(frame, "MRTINT") - rem["MRTINT"],
         "OWNDWE": _total(frame, "OWNDWE")
@@ -1328,6 +1605,7 @@ def build_detailed_items(
     out["item_unclassified_kept"] = per_row(
         (reason == 0) & (record_classes(records, steps) == _CLASS["unknown"])
     )
+    out["item_apparel_outside_summary"] = per_row(leaf == APPAREL_LEAF)
     for column in ("TELEPHPQ", "TELEPHCQ"):
         if column in frame and not out[column].equals(frame[column]):
             raise AssertionError("Telephone service changed")

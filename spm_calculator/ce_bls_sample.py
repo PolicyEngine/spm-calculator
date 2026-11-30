@@ -98,6 +98,18 @@ ITEM_FOOD_APPROXIMATIONS = {
         "percent of UCC 790210, without UCC 190904"
     ),
 }
+#: Clothing notes, by ``ItemSteps.apparel``; the default needs none, since
+#: every run reads FMLI's apparel summary.
+ITEM_APPAREL_APPROXIMATIONS = {
+    "groupings": (
+        "clothing adds the MTBI records of every code the CE's Interview "
+        "groupings list under apparel and services and FMLI's summary omits"
+    ),
+    "ten_codes": (
+        "clothing adds the MTBI records of the ten other-apparel codes "
+        "FMLI's summary omits from 2021Q2"
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -433,6 +445,11 @@ def prepare_out_of_pocket_bls(
             )
             for a in approximations
         ]
+    if (
+        item_steps is not None
+        and item_steps.apparel in ITEM_APPAREL_APPROXIMATIONS
+    ):
+        approximations.append(ITEM_APPAREL_APPROXIMATIONS[item_steps.apparel])
     construction["approximations"] = approximations
     config = {
         "implementation": IMPLEMENTATION,

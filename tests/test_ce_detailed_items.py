@@ -24,10 +24,16 @@ from spm_calculator.ce_bls_shares import (
     apply_bls_paper_definition,
 )
 from spm_calculator.ce_detailed_items import (
+    APPAREL_LEAF,
+    APPAREL_SHIRT_UCCS,
+    APPAREL_SUITS_UCCS,
+    APPAREL_TEN_UCCS,
     EXPN_CLASSES,
     LEAF_UCCS,
     REASONS,
     ItemSteps,
+    add_apparel,
+    apparel_uccs,
     build_detailed_items,
     load_detailed_items,
     pair,
@@ -59,8 +65,8 @@ RULES = (
 )
 
 
-#: The fields that hold an assumption about property codes: the default and
-#: its alternative.
+#: The fields that hold a reading or assumption about property codes: the
+#: default and its alternatives.
 CODE_FIELDS = {
     "rent_free_vacation": items.RENT_FREE_VACATION_RULES,
     "rent_free_unowned": items.RENT_FREE_UNOWNED_RULES,
@@ -102,8 +108,35 @@ def test_ucc_sets_follow_the_files_changes():
     assert 250914 not in items.UTILRNT_UCCS
 
 
+def test_apparel_lists_split_the_groupings_at_2021q2():
+    """Before the break FMLI's summary sums every listed code but the three
+    shirt codes; from it, the three global codes, leaving out the ten and
+    men's suits. Neither list shares a code with the other, or with a leaf."""
+    for quarter in ((2014, 2), (2021, 1)):
+        summed, omitted = apparel_uccs(*quarter)
+        assert omitted == APPAREL_SHIRT_UCCS == (360420, 370125, 380315)
+        assert set(APPAREL_TEN_UCCS + APPAREL_SUITS_UCCS) < set(summed)
+        assert not set(items.APPAREL_GLOBAL_UCCS) & set(summed)
+    for quarter in ((2021, 2), (2022, 1), (2025, 1)):
+        summed, omitted = apparel_uccs(*quarter)
+        assert summed == (720110, 720210, 720310)
+        assert omitted == APPAREL_TEN_UCCS + APPAREL_SUITS_UCCS
+        assert not set(summed) & set(omitted)
+    assert len(APPAREL_TEN_UCCS) == 10 and APPAREL_SUITS_UCCS == (360110,)
+    apparel = {*items._APPAREL_LISTED, *items.APPAREL_GLOBAL_UCCS}
+    assert len(items._APPAREL_LISTED) == len(set(items._APPAREL_LISTED))
+    for table in LEAF_UCCS.values():
+        assert not apparel & {u for uccs in table.values() for u in uccs}
+        assert APPAREL_LEAF not in table
+
+
 def test_steps_validate_and_name_the_main_run():
     main = ItemSteps()
+    assert main.apparel == ItemSteps.all_off().apparel == "fmli"
+    assert ItemSteps.written_definition().apparel == "fmli"
+    assert main.to_dict()["apparel"] == "fmli"
+    with pytest.raises(ValueError, match="apparel"):
+        ItemSteps(apparel="all")
     assert main.renter_utilities == items.RENTER_UTILITIES
     assert main.former_home is items.FORMER_HOME_DROPPED
     assert main.food_at_home == "from_2024q2"
@@ -118,13 +151,14 @@ def test_steps_validate_and_name_the_main_run():
         ItemSteps(food_at_home="sometimes")
     with pytest.raises(TypeError):
         ItemSteps(pay=1)
-    # Each property-code assumption has one alternative, and no default
-    # but the first.
+    # Each property-code field has alternatives, and no default but the
+    # first.
     for field, allowed in CODE_FIELDS.items():
         assert getattr(main, field) == allowed[0]
         assert getattr(off, field) == allowed[0]
         assert getattr(written, field) == allowed[0]
-        assert ItemSteps(**{field: allowed[1]}).to_dict()[field] == allowed[1]
+        for other in allowed[1:]:
+            assert ItemSteps(**{field: other}).to_dict()[field] == other
         with pytest.raises(ValueError, match=field):
             ItemSteps(**{field: "other"})
 
@@ -169,7 +203,7 @@ SUMMARIES = (
     "FOOD", "FDHOME", "FDAWAY", "FDXMAP", "FDMAP", "SHELT", "OWNDWE",
     "MRTINT", "PROPTX", "MRPINS", "RENDWE", "RNTXRP", "RNTAPY", "OTHLOD",
     "EMRTPNO", "MRTPRNO", "UTIL", "NTLGAS", "ELCTRC", "ALLFUL", "FULOIL",
-    "OTHFLS", "TELEPH", "WATRPS", "UTILOWN", "UTILRNT",
+    "OTHFLS", "TELEPH", "WATRPS", "UTILOWN", "UTILRNT", "APPAR",
 )  # fmt: skip
 
 
@@ -315,9 +349,9 @@ def test_main_rules_on_the_hand_bundle(tmp_path):
 
 
 def test_rent_free_code_switches_on_the_hand_bundle(tmp_path):
-    """A rent-free unit's utilities coded as a rented vacation property (42)
-    leave and those coded as neither owned nor rented (43) stay; each has
-    its own switch, with the unit still in the sample."""
+    """Unit 3 lives rent free and reports utilities at 42 (a rented vacation
+    property) and at 43 (neither owned nor rented): each code has its own
+    switch, with the unit still in the sample."""
     fmli = hand_bundle(tmp_path)
     records, _ = load_detailed_items(fmli)
     frame = fmli.copy()
@@ -328,12 +362,39 @@ def test_rent_free_code_switches_on_the_hand_bundle(tmp_path):
         return build_detailed_items(frame, records, steps)
 
     for current_residence in (True, False):
-        out = build(
-            current_residence=current_residence, rent_free_vacation="current"
+        for rule, utilities in (
+            ("vacation", 40.0),
+            ("vacation_beside_own_home", 40.0),
+            ("current", 52.0),
+        ):
+            out = build(
+                current_residence=current_residence, rent_free_vacation=rule
+            )
+            np.testing.assert_allclose(kept(out, "UTIL")[2], utilities)
+            assert out["item_removed_vacation"].tolist() == [
+                30.0,
+                10.0,
+                52.0 - utilities,
+            ]
+    # Without its 43 record, the unit's 42 record stays under the rule that
+    # drops it only beside the unit's own home.
+    lone = records.loc[
+        ~((records["NEWID"] == 3) & (records["UCC"] == 260111)).to_numpy()
+    ]
+    thin = frame.copy()
+    thin.loc[2, ["ELCTRCPQ", "UTILPQ"]] -= 40.0
+    for rule, utilities in (
+        ("vacation", 0.0),
+        ("vacation_beside_own_home", 12.0),
+        ("current", 12.0),
+    ):
+        out = build_detailed_items(
+            thin, lone, ItemSteps(rent_free_vacation=rule)
         )
-        np.testing.assert_allclose(kept(out, "UTIL")[2], 52.0)
-        assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 0.0]
-    out = build(rent_free_unowned="other_property")
+        np.testing.assert_allclose(kept(out, "UTIL")[2], utilities)
+    out = build(
+        rent_free_vacation="vacation", rent_free_unowned="other_property"
+    )
     np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 0.0])
     assert out["item_removed_other_property"].tolist() == [0.0, 0.0, 40.0]
     assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 12.0]
@@ -813,6 +874,7 @@ def steps_strategy():
         other_property=st.booleans(),
         renter_utilities=st.sampled_from(items.RENTER_UTILITY_RULES),
         food_at_home=st.sampled_from(items.FOOD_AT_HOME_RULES),
+        apparel=st.sampled_from(items.APPAREL_RULES),
         **{
             field: st.sampled_from(allowed)
             for field, allowed in CODE_FIELDS.items()
@@ -1046,8 +1108,9 @@ def test_grocery_only_rule_drops_190904_from_2023q2(seed):
     )
 
 
-def tagged(rows, steps=ItemSteps()) -> list[str]:
-    """Reasons for hand records, each (UCC, leaf, class, CUTENURE)."""
+def tagged(rows, steps=ItemSteps(), units=None) -> list[str]:
+    """Reasons for hand records, each (UCC, leaf, class, CUTENURE); every
+    record is its own unit's unless ``units`` names the units."""
     classes = np.array([CLASS[row[2]] for row in rows], dtype=np.int8)
     records = pd.DataFrame(
         {
@@ -1057,6 +1120,9 @@ def tagged(rows, steps=ItemSteps()) -> list[str]:
             ),
             "expn_class": classes,
             "expn_class_least": classes,
+            "ce_year": 2019,
+            "ce_quarter": 3,
+            "NEWID": range(len(rows)) if units is None else units,
         }
     )
     tenure = np.array([row[3] for row in rows], dtype=float)
@@ -1069,14 +1135,18 @@ def test_rent_free_units_property_codes():
         (260114, "ELCTRC", "rented_vacation", 1),
         (260111, "ELCTRC", "not_owned_or_rented", 5),
     ]
-    # With the current-residence rule on or off, a rent-free unit's rented
-    # vacation home leaves and its 43-coded utility stays; its own switch
-    # keeps the former.
+    # With the current-residence rule on or off, a rent-free unit's
+    # 43-coded utility stays, and its 42-coded one follows its own switch.
     for current in (True, False):
-        steps = dataclasses.replace(ItemSteps(), current_residence=current)
-        assert tagged(coded, steps) == ["vacation", "vacation", "kept"]
-        steps = dataclasses.replace(steps, rent_free_vacation="current")
-        assert tagged(coded, steps) == ["kept", "vacation", "kept"]
+        for rule, reason in (
+            ("vacation", "vacation"),
+            ("vacation_beside_own_home", "kept"),
+            ("current", "kept"),
+        ):
+            steps = ItemSteps(
+                current_residence=current, rent_free_vacation=rule
+            )
+            assert tagged(coded, steps) == [reason, "vacation", "kept"]
     # A repair record coded for a property neither owned nor rented
     # (CRMPROPI 99) is a rent-free unit's own home, and another property
     # for an owner; its switch makes it another property for both.
@@ -1089,6 +1159,94 @@ def test_rent_free_units_property_codes():
     assert tagged(owner_coded) == ["kept", "cross_tenure", "kept"]
 
 
+def test_code_42_leaves_beside_a_rent_free_units_own_home():
+    """The third rule reads the unit's utility records alone, quarter by
+    quarter, and never a paying unit's."""
+    vacation = (260114, "ELCTRC", "rented_vacation", 5)
+    beside = {
+        "nothing": None,
+        "own home, 43": (260111, "ELCTRC", "not_owned_or_rented", 5),
+        "own home, 40": (270211, "WATRPS", "current", 5),
+        "another unit, 41": (260111, "ELCTRC", "other_rental", 5),
+        "a second rented vacation utility": (
+            250212,
+            "FULOIL",
+            "rented_vacation",
+            5,
+        ),
+        "a repair at 99": (230112, "MRPINS", "not_owned_or_rented", 5),
+        "rent for the home": (210110, "RNTXRP", "current", 5),
+    }
+    rows, units = [], []
+    for unit, other in enumerate(beside.values()):
+        rows += [vacation] if other is None else [vacation, other]
+        units += [unit] * (1 if other is None else 2)
+    steps = ItemSteps(rent_free_vacation="vacation_beside_own_home")
+    reasons = tagged(rows, steps, units)
+    first = [units.index(unit) for unit in range(len(beside))]
+    assert dict(zip(beside, (reasons[i] for i in first))) == {
+        name: "vacation" if name.startswith("own home") else "kept"
+        for name in beside
+    }
+    # The other records keep the reason they have under every rule.
+    others = [i for i in range(len(rows)) if i not in first]
+    plain = tagged(rows, ItemSteps(rent_free_vacation="current"), units)
+    for i in others:
+        if rows[i][2] != "rented_vacation":
+            assert reasons[i] == plain[i]
+    # A renter's rented vacation home leaves with or without its own home's
+    # utilities.
+    renter = [(*row[:3], 4) for row in rows[1:3]]
+    assert tagged(renter, steps, [1, 1])[0] == "vacation"
+    assert tagged(renter[:1], steps) == ["vacation"]
+    # The same NEWID in another quarter isn't beside it.
+    records = pd.DataFrame(
+        {
+            "leaf": ["ELCTRC", "ELCTRC"],
+            "expn_class": [
+                CLASS["rented_vacation"],
+                CLASS["not_owned_or_rented"],
+            ],
+            "ce_year": [2019, 2019],
+            "ce_quarter": [3, 4],
+            "NEWID": [1, 1],
+        }
+    )
+    own = items.own_home_reported(records, np.array([5, 5]))
+    assert own.tolist() == [False, True]
+    with pytest.raises(ValueError, match="vacation_beside_own_home"):
+        items.home_class(
+            np.array([CLASS["rented_vacation"]]), np.array([5]), steps
+        )
+
+
+@settings(max_examples=60, deadline=None)
+@given(st.integers(0, 2**32 - 1), steps_strategy())
+def test_the_code_42_rules_nest(seed, steps):
+    """Every record the rule beside the own home drops, dropping all 42
+    drops too, and it keeps no record keeping all 42 drops; only rent-free
+    units' 42-coded records differ."""
+    frame, records = synthetic(seed)
+    tenure = frame.set_index("NEWID").loc[records["NEWID"], "CUTENURE"]
+    tenure = tenure.to_numpy(dtype=float)
+    gone = {
+        rule: tag_records(
+            records,
+            tenure,
+            dataclasses.replace(steps, rent_free_vacation=rule),
+        )
+        > 0
+        for rule in items.RENT_FREE_VACATION_RULES
+    }
+    split = gone["vacation_beside_own_home"]
+    assert not (gone["current"] & ~split).any()
+    assert not (split & ~gone["vacation"]).any()
+    coded = (tenure == 5) & (
+        records["expn_class"].to_numpy() == CLASS["rented_vacation"]
+    )
+    assert coded[gone["vacation"] != gone["current"]].all()
+
+
 def test_rent_free_switches_reach_only_rent_free_units():
     rows = [
         (ucc, leaf, name, tenure)
@@ -1098,8 +1256,14 @@ def test_rent_free_switches_reach_only_rent_free_units():
     ]
     main = tagged(rows)
     for field in ("rent_free_vacation", "rent_free_unowned"):
-        changed = tagged(rows, ItemSteps(**{field: CODE_FIELDS[field][1]}))
-        moved = [r for r, a, b in zip(rows, main, changed) if a != b]
+        moved = [
+            row
+            for other in CODE_FIELDS[field][1:]
+            for row, a, b in zip(
+                rows, main, tagged(rows, ItemSteps(**{field: other}))
+            )
+            if a != b
+        ]
         assert moved and all(row[3] == 5 for row in moved)
 
 
@@ -1160,7 +1324,267 @@ def test_build_rejects_records_for_units_it_lacks():
         build_detailed_items(lacking, records, ItemSteps())
 
 
+# --- Clothing ------------------------------------------------------------
+def apparel_mtbi(rows) -> pd.DataFrame:
+    return pd.DataFrame(rows, columns=["NEWID", "UCC", "COST"])
+
+
+def apparel_fmli(*totals) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "APPARPQ": [t / 4 for t in totals],
+            "APPARCQ": [t - t / 4 for t in totals],
+        }
+    )
+
+
+NEWIDS = pd.Series([1, 2, 3], dtype=np.int64)
+#: Before the break the ten and men's suits sit inside the summary and the
+#: shirt codes outside it; luggage (430130) is not an apparel code.
+EARLY = [
+    (1, 360420, 40.0),
+    (1, 430120, 15.0),
+    (1, 360110, 100.0),
+    (2, 380315, 25.0),
+    (2, 380210, 60.0),
+    (3, 430130, 99.0),
+]
+#: From the break the ten and men's suits sit outside it.
+LATE = [
+    (1, 720110, 200.0),
+    (1, 430120, 15.0),
+    (2, 360110, 100.0),
+    (2, 720310, 50.0),
+    (3, 440900, 7.0),
+    (3, 440900, -2.0),
+]
+
+
+@pytest.mark.parametrize(
+    "rows, quarter, totals, outside",
+    [
+        (EARLY, (2021, 1), (115.0, 60.0, 0.0), {1: 40.0, 2: 25.0}),
+        (LATE, (2021, 2), (200.0, 50.0, 0.0), {1: 15.0, 2: 100.0, 3: 5.0}),
+    ],
+)
+def test_apparel_loader_splits_the_summary(rows, quarter, totals, outside):
+    records, check = items._apparel_records(
+        apparel_mtbi(rows), NEWIDS, apparel_fmli(*totals), "fmli", *quarter
+    )
+    assert check["largest_unit_gap_dollars"] <= 1e-9
+    assert set(records["leaf"].astype(str)) == {APPAREL_LEAF}
+    assert (records["expn_class"] == CLASS["none"]).all()
+    assert records.groupby("NEWID")["amount"].sum().to_dict() == outside
+    assert check["dollars_outside_summary"] == sum(outside.values())
+    assert set(check["records_outside_summary"]) == {
+        str(u) for u in apparel_uccs(*quarter)[1]
+    }
+
+
+def test_apparel_loader_accepts_a_quarter_with_nothing_outside():
+    records, check = items._apparel_records(
+        apparel_mtbi([(1, 720110, 5.0)]),
+        NEWIDS,
+        apparel_fmli(5.0, 0.0, 0.0),
+        "fmli",
+        2022,
+        1,
+    )
+    assert len(records) == 0 and check["dollars_outside_summary"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "rows, quarter, totals, match",
+    [
+        # The summary misses a unit's codes.
+        (EARLY, (2021, 1), (115.01, 60.0, 0.0), "for 1 units"),
+        # The early lists on a late file, and the reverse: the break is at
+        # the collection quarter, so neither passes.
+        (EARLY, (2021, 2), (115.0, 60.0, 0.0), "lists leave out"),
+        (LATE, (2021, 1), (200.0, 50.0, 0.0), "lists leave out"),
+        # A summary that still held the ten after the break would count
+        # them twice.
+        (LATE, (2021, 2), (215.0, 50.0, 0.0), "for 1 units"),
+        ([(9, 720110, 1.0)], (2022, 1), (0.0, 0.0, 0.0), "unknown units"),
+        ([(1, 720110, np.inf)], (2022, 1), (0.0, 0.0, 0.0), "finite"),
+    ],
+)
+def test_apparel_loader_stops(rows, quarter, totals, match):
+    with pytest.raises(ValueError, match=match):
+        items._apparel_records(
+            apparel_mtbi(rows), NEWIDS, apparel_fmli(*totals), "fmli", *quarter
+        )
+
+
+def test_apparel_loader_needs_the_summary():
+    with pytest.raises(ValueError, match="lacks APPARPQ"):
+        items._apparel_records(
+            apparel_mtbi(LATE), NEWIDS, pd.DataFrame(), "fmli", 2021, 2
+        )
+
+
+def apparel_synthetic(seed: int):
+    """:func:`synthetic` units in quarters on both sides of the break, with
+    clothing summaries and the records outside them."""
+    quarters = ((2019, 3), (2021, 1), (2021, 2), (2024, 3))
+    frame, records = synthetic(seed, quarters=quarters)
+    rng = np.random.default_rng([seed, 1])
+    total = np.round(rng.uniform(0, 400, len(frame)), 2)
+    frame["APPARPQ"], frame["APPARCQ"] = total / 4, total - total / 4
+    # Some units' summary is missing, as FMLI leaves it.
+    blank = rng.random(len(frame)) < 0.1
+    frame.loc[blank, ["APPARPQ", "APPARCQ"]] = np.nan
+    rows = []
+    for unit in frame.itertuples():
+        pool = apparel_uccs(unit.ce_year, unit.ce_quarter)[1]
+        for _ in range(rng.integers(0, 4)):
+            rows.append(
+                {
+                    "ce_year": unit.ce_year,
+                    "ce_quarter": unit.ce_quarter,
+                    "NEWID": unit.NEWID,
+                    "UCC": int(pool[rng.integers(len(pool))]),
+                    "leaf": APPAREL_LEAF,
+                    "amount": float(np.round(rng.uniform(-20, 300), 2)),
+                    "expn_class": np.int8(CLASS["none"]),
+                    "expn_class_least": np.int8(CLASS["none"]),
+                }
+            )
+    added = pd.DataFrame(rows, columns=records.columns)
+    added["leaf"] = pd.Categorical(added["leaf"], categories=items.LEAVES)
+    for column in ("expn_class", "expn_class_least"):
+        added[column] = added[column].astype(np.int8)
+    return frame, pd.concat([records, added], ignore_index=True), added
+
+
+@settings(max_examples=40, deadline=None)
+@given(st.integers(0, 2**32 - 1), steps_strategy())
+def test_the_apparel_rule_moves_clothing_alone(seed, steps):
+    """Each unit's clothing rises by its records the rule names, no more;
+    the ten codes add nothing before 2021Q2; every other column holds."""
+    frame, records, added = apparel_synthetic(seed)
+    base = build_detailed_items(
+        frame, records, dataclasses.replace(steps, apparel="fmli")
+    )
+    late = added["ce_year"] * 10 + added["ce_quarter"] >= 20212
+    named = {
+        "fmli": np.zeros(len(added), dtype=bool),
+        "groupings": np.ones(len(added), dtype=bool),
+        "ten_codes": (added["UCC"].isin(APPAREL_TEN_UCCS)).to_numpy(),
+    }
+    assert not (named["ten_codes"] & ~late.to_numpy()).any()
+    for rule, use in named.items():
+        out = build_detailed_items(
+            frame, records, dataclasses.replace(steps, apparel=rule)
+        )
+        expected = dollars(frame, added, use)
+        np.testing.assert_allclose(
+            kept(out, "APPAR"),
+            frame[["APPARPQ", "APPARCQ"]].fillna(0).sum(axis=1) + expected,
+            atol=1e-9,
+        )
+        others = [c for c in out if c != "APPARCQ"]
+        pd.testing.assert_frame_equal(
+            out[others], base[others], check_exact=True
+        )
+        same = expected == 0
+        pd.testing.assert_series_equal(
+            out.loc[same, "APPARCQ"], frame.loc[same, "APPARCQ"]
+        )
+    assert base["APPARCQ"].equals(frame["APPARCQ"])
+    np.testing.assert_allclose(
+        base["item_apparel_outside_summary"],
+        dollars(frame, added, np.ones(len(added), dtype=bool)),
+        atol=1e-9,
+    )
+
+
+@settings(max_examples=20, deadline=None)
+@given(st.integers(0, 2**32 - 1), steps_strategy())
+def test_no_rule_removes_an_apparel_record(seed, steps):
+    frame, records, added = apparel_synthetic(seed)
+    tenure = frame.set_index("NEWID").loc[records["NEWID"], "CUTENURE"]
+    reason = tag_records(records, tenure.to_numpy(dtype=float), steps)
+    assert not reason[(records["leaf"] == APPAREL_LEAF).to_numpy()].any()
+
+
+@pytest.mark.parametrize(
+    "quarter, ucc", [((2019, 3), 430120), ((2022, 1), 360420)]
+)
+def test_an_apparel_record_the_summary_holds_stops_the_build(quarter, ucc):
+    """A code its quarter's summary already sums, or one the quarter's lists
+    don't hold, would count a dollar twice."""
+    frame, records = synthetic(1, quarters=(quarter,))
+    stray = records.iloc[[0]].assign(
+        UCC=ucc,
+        leaf=pd.Categorical([APPAREL_LEAF], categories=items.LEAVES),
+    )
+    with pytest.raises(AssertionError, match="inside FMLI's summary"):
+        add_apparel(
+            frame.assign(APPARPQ=0.0, APPARCQ=0.0),
+            pd.concat([records, stray], ignore_index=True),
+            "groupings",
+        )
+    with pytest.raises(ValueError, match="apparel must be one of"):
+        add_apparel(frame, records, "all")
+
+
 # --- The comparison script's gates ---------------------------------------
+def apparel_gate_runs(monkeypatch, seed: int):
+    """A run under each apparel rule, as the gate reads it, with the price
+    factor and scale fixed and the components read from the columns."""
+    from scripts import compare_ce_inkind_bls_shares as compare
+
+    frame, records, _ = apparel_synthetic(seed)
+    frame = frame.assign(
+        inflation_factor=1.25, equiv_scale=compare.REFERENCE_RAW_SCALE
+    )
+    runs = {
+        rule: add_apparel(frame, records, rule) for rule in items.APPAREL_RULES
+    }
+
+    def components(run):
+        return pd.DataFrame(
+            {
+                "clothing": kept(run, "APPAR") * 5.0,
+                "food": kept(run, "FDAWAY") * 5.0,
+                "shelter": kept(run, "SHELT") * 5.0,
+                "utilities": kept(run, "UTIL") * 5.0,
+                "telephone": kept(run, "TELEPH") * 5.0,
+                "internet": np.zeros(len(run)),
+            }
+        )
+
+    monkeypatch.setattr(compare, "unit_components", components)
+    return compare, runs, records
+
+
+def test_the_apparel_gate_passes_what_the_rules_add(monkeypatch):
+    compare, runs, records = apparel_gate_runs(monkeypatch, 4)
+    out = compare.apparel_rule_check(runs, records, 2024)
+    assert set(out) == {"groupings", "ten_codes"}
+    assert out["groupings"]["units_with_added_clothing"] > 0
+    for record in out.values():
+        assert max(record["largest_unit_error_dollars"].values()) <= 1e-6
+
+
+@pytest.mark.parametrize("rule", ["groupings", "ten_codes"])
+@pytest.mark.parametrize(
+    "column, piece", [("APPARCQ", "clothing"), ("SHELTCQ", "shelter")]
+)
+def test_the_apparel_gate_stops_on_a_dollar_it_does_not_expect(
+    monkeypatch, rule, column, piece
+):
+    compare, runs, records = apparel_gate_runs(monkeypatch, 4)
+    runs[rule] = runs[rule].copy()
+    runs[rule].loc[3, column] = 1.0 + np.nan_to_num(runs[rule].loc[3, column])
+    with pytest.raises(RuntimeError, match=f"{rule} apparel rule misses"):
+        compare.apparel_rule_check(runs, records, 2024)
+    runs[rule] = runs[rule].iloc[1:].reset_index(drop=True)
+    with pytest.raises(RuntimeError, match="changed the sample"):
+        compare.apparel_rule_check(runs, records, 2024)
+
+
 @settings(max_examples=40, deadline=None)
 @given(st.integers(0, 2**32 - 1), steps_strategy())
 def test_the_definition_gate_sums_the_removed_records(seed, steps):
@@ -1378,6 +1802,58 @@ def test_components_receipt_holds_the_item_level_runs():
                         100
                         * (final[stage][tenure] / variant[stage][tenure] - 1)
                     )
+
+
+def test_components_receipt_holds_the_apparel_alternatives():
+    """Both runs' clothing alternatives, each over its own run, with the
+    unit-level gate behind them; the ten codes move no 2019-2021 cell."""
+    from scripts.compare_ce_inkind_bls_shares import (
+        DEFINITION_APPAREL,
+        DEFINITION_RUN,
+        MAIN_RUN,
+        STAGES,
+        UNIT_TOLERANCE,
+    )
+
+    receipt = json.loads(COMPONENTS_RECEIPT.read_text())
+    item = receipt["item_level"]
+    block = item["definition_run_apparel"]
+    assert block["run"] == DEFINITION_RUN
+    assert {k: v["apparel"] for k, v in block["variants"].items()} == (
+        DEFINITION_APPAREL
+    )
+    runs = receipt["runs"]
+    for year in item["definition_check"]:
+        for run in (MAIN_RUN, DEFINITION_RUN):
+            for record in item["apparel_rule_check"][year][run].values():
+                assert (
+                    max(record["largest_unit_error_dollars"].values())
+                    <= UNIT_TOLERANCE
+                )
+        for name, variant in block["variants"].items():
+            entry = variant["years"][year]
+            base = runs[DEFINITION_RUN]["years"][year]
+            for stage in STAGES:
+                for tenure, value in entry["run_effect_percent"][
+                    stage
+                ].items():
+                    assert value == pytest.approx(
+                        100
+                        * (
+                            base[stage]["thresholds"][tenure]
+                            / entry[stage][tenure]
+                            - 1
+                        ),
+                        abs=1e-6,
+                    )
+                    if name == "apparel_ten_codes" and int(year) < 2022:
+                        assert value == 0.0
+        for stage in STAGES:
+            if int(year) < 2022:
+                effect = item["leave_one_out"]["apparel_ten_codes"]["years"][
+                    year
+                ]["main_effect_percent"][stage]
+                assert set(effect.values()) == {0.0}
 
 
 def test_docs_page_has_no_receipt_placeholders():

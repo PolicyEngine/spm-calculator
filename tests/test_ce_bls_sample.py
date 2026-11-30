@@ -16,6 +16,7 @@ from spm_calculator.ce_bls_sample import (
     ADULTS_COLUMN,
     CHILDREN_COLUMN,
     GROCER_APPROXIMATION,
+    ITEM_APPAREL_APPROXIMATIONS,
     ITEM_FOOD_APPROXIMATIONS,
     POOLED_ONLY,
     SAMPLE_LABELS,
@@ -27,6 +28,7 @@ from spm_calculator.ce_bls_sample import (
 )
 from spm_calculator.ce_bls_shares import TENURES
 from spm_calculator.ce_detailed_items import (
+    APPAREL_RULES,
     FOOD_AT_HOME_RULES,
     REPORT_COLUMNS,
     ItemSteps,
@@ -304,6 +306,24 @@ def test_item_level_frames_carry_their_rules():
         in (fmli_food.result["construction"]["approximations"])
     )
     assert fmli_food.result["methodology_id"] != run.result["methodology_id"]
+
+
+@pytest.mark.parametrize("food", ["fmli", "from_2024q2"])
+@pytest.mark.parametrize("rule", APPAREL_RULES)
+def test_each_apparel_rule_carries_its_own_note(rule, food):
+    frame = mixed_frame(9)
+    items = frame.assign(**{column: 0.0 for column in REPORT_COLUMNS})
+    run = prepare_out_of_pocket_bls(
+        items,
+        2023,
+        item_steps=ItemSteps(apparel=rule, food_at_home=food),
+        cpi_series=flat_cpi(),
+    )
+    notes = run.result["construction"]["approximations"]
+    held = [n for n in ITEM_APPAREL_APPROXIMATIONS.values() if n in notes]
+    assert held == (
+        [] if rule == "fmli" else [ITEM_APPAREL_APPROXIMATIONS[rule]]
+    )
 
 
 @pytest.mark.parametrize(

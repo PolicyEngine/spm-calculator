@@ -107,6 +107,9 @@ from spm_calculator.ce_bls_shares import (
 )
 from spm_calculator.ce_decomposition import BLS_FCSUTI_INDEX
 from spm_calculator.ce_detailed_items import (
+    APPAREL_BREAK,
+    APPAREL_LEAF,
+    APPAREL_TEN_UCCS,
     FORMER_HOME_DROPPED,
     GROCERY_QUESTION_START,
     ITEM_FRAME_COLUMNS,
@@ -117,6 +120,7 @@ from spm_calculator.ce_detailed_items import (
     SHELTER_LEAVES,
     UTILITY_LEAVES,
     ItemSteps,
+    add_apparel,
     band_item_pieces,
     build_detailed_items,
     load_detailed_items,
@@ -201,7 +205,8 @@ ACCOUNTING_NOTES = {
     "other_spread": "Each term carries its component's part of the 1.2 multiplier, spreading 0.2 FCSUti in proportion to size, so a term gives what the threshold would lose without the component, with the band held fixed",
     "other_separate": "0.2 FCSUti forms its own 'other' term, as in the 'Other Share' row of BLS's shares workbook, and broadband takes each tenure's own mean, so each term over the threshold gives the component's share as BLS publishes it, except home internet, which matches the tenure-invariant internet row less broadband",
 }
-#: Run name -> (deflator, BLS's written definitions applied).
+#: Run name -> (deflator, BLS's written shelter, utilities and food
+#: definitions applied). Every run's clothing is FMLI's apparel summary.
 RUNS = {
     "package": ("package", False),
     "fcsuti": ("fcsuti", False),
@@ -220,12 +225,19 @@ ITEM_RUNS = {
 }
 #: The main run, deflated by BLS's FCSUti index.
 MAIN_RUN = "fcsuti_item_level"
-#: The main run, deflated by BLS's FCSUti index, with one rule or sample
-#: choice changed: name -> (item-level rules, sample policy). A rule turned
-#: off lets its records fall to the next rule that matches.
 _OTHER_RENTER_RULE = next(
     rule for rule in RENTER_UTILITY_RULES if rule != RENTER_UTILITIES
 )
+#: Rule for rent-free units' utilities coded as a rented vacation property
+#: -> the variant that applies it, when the main run doesn't.
+RENT_FREE_VACATION_VARIANTS = {
+    "vacation": "rent_free_vacation_code_dropped",
+    "current": "rent_free_vacation_code_kept",
+    "vacation_beside_own_home": "rent_free_vacation_code_beside_own_home",
+}
+#: The main run, deflated by BLS's FCSUti index, with one rule or sample
+#: choice changed: name -> (item-level rules, sample policy). A rule turned
+#: off lets its records fall to the next rule that matches.
 LEAVE_ONE_OUT = {
     "pay_kept": (dataclasses.replace(MAIN_STEPS, pay=False), MAIN_SAMPLE),
     "other_lodging_kept": (
@@ -274,10 +286,14 @@ LEAVE_ONE_OUT = {
         ),
         MAIN_SAMPLE,
     ),
-    "rent_free_vacation_code_kept": (
-        dataclasses.replace(MAIN_STEPS, rent_free_vacation="current"),
-        MAIN_SAMPLE,
-    ),
+    **{
+        name: (
+            dataclasses.replace(MAIN_STEPS, rent_free_vacation=rule),
+            MAIN_SAMPLE,
+        )
+        for rule, name in RENT_FREE_VACATION_VARIANTS.items()
+        if rule != MAIN_STEPS.rent_free_vacation
+    },
     "rent_free_unowned_code_dropped": (
         dataclasses.replace(MAIN_STEPS, rent_free_unowned="other_property"),
         MAIN_SAMPLE,
@@ -292,6 +308,14 @@ LEAVE_ONE_OUT = {
     ),
     "no_property_code_cross_tenure": (
         dataclasses.replace(MAIN_STEPS, no_property_code="cross_tenure"),
+        MAIN_SAMPLE,
+    ),
+    "apparel_groupings": (
+        dataclasses.replace(MAIN_STEPS, apparel="groupings"),
+        MAIN_SAMPLE,
+    ),
+    "apparel_ten_codes": (
+        dataclasses.replace(MAIN_STEPS, apparel="ten_codes"),
         MAIN_SAMPLE,
     ),
     "tenure5_renter": (
@@ -310,6 +334,13 @@ LEAVE_ONE_OUT = {
         MAIN_STEPS,
         dataclasses.replace(MAIN_SAMPLE, unit_rule="fmli"),
     ),
+}
+#: The published-definitions run and the apparel rules its clothing is
+#: also measured under, deflated by BLS's FCSUti index.
+DEFINITION_RUN = "fcsuti_bls_definition"
+DEFINITION_APPAREL = {
+    "apparel_groupings": "groupings",
+    "apparel_ten_codes": "ten_codes",
 }
 _WRITTEN = ItemSteps.written_definition()
 _CURRENT = dataclasses.replace(
@@ -350,7 +381,7 @@ CUMULATIVE_ORDER = ("broad", *CUMULATIVE)
 STAGES = ("without_home_internet", "without_in_kind", "with_in_kind")
 LIMITATIONS = [
     "BLS's band means come from its shares of its thresholds; BLS has published neither its code nor unit-level values",
-    "BLS's written definitions come from Garner and Munoz (2021) and, for home-equity loans and lines of credit, from slide 40 of Garner's 2020 Brookings slides; BLS has not published the code behind its thresholds, which may differ from these sources and also carry later refinements and corrections",
+    "BLS's written shelter, utilities and food definitions come from Garner and Munoz (2021) and, for home-equity loans and lines of credit, from slide 40 of Garner's 2020 Brookings slides; BLS has not published the code behind its thresholds, which may differ from these sources and also carry later refinements and corrections",
     "BLS's slides name no UCCs for home-equity loans and lines of credit, so the definition runs remove the four the CE dictionary names: principal (UCCs 830203 and 880120) from owned-home principal and interest (UCCs 220313 and 880110) from shelter",
     "FMLI's vacation-home utility summaries leave out coal, wood and other fuels for vacation homes (UCCs 250913 and 250914), so the definition runs keep those fuels",
     "Removing imputed terms holds each band as it stands; the replication's own with-and-without runs show how far rank shifts move that",
@@ -359,11 +390,12 @@ LIMITATIONS = [
     "The archived replication excludes home internet, and the canonical forecast, nowcast and projections exclude it until the forecast is next rebuilt, which is a separate change",
     "We estimate imputation uncertainty from the implicate spread and sampling uncertainty in ce_replicate_uncertainty_2019_2025.json",
     "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), another rented unit, a property neither owned nor rented, land or a business property leave, apart from a rent-free unit's own-home codes in the next limitation; renter_utilities garner2021 exempts renters' utilities alone from these rules, so owners' utilities, and rent-free units' former-home and other-rental utilities, leave under either setting",
-    "We assume a rent-free unit's own home carries the code for a property neither owned nor rented, so its utilities at WHATPROP 43 and its repair and maintenance records at CRMPROPI 99 count as its current home (rent_free_unowned_code_dropped reports the alternative); its records coded as a rented vacation property (WHATPROP 42) leave as vacation, as every unit's do (rent_free_vacation_code_kept)",
+    "We assume a rent-free unit's own home carries the code for a property neither owned nor rented, so its utilities at WHATPROP 43 and its repair and maintenance records at CRMPROPI 99 count as its current home (rent_free_unowned_code_dropped reports the alternative); the CE dictionary doesn't say which code a unit that neither owns nor rents gives its own home. Its records coded as a rented vacation property (WHATPROP 42) leave as vacation, following the code's label, as every unit's do; rent_free_vacation_code_kept keeps them all as the unit's own home, and rent_free_vacation_code_beside_own_home drops them only in a unit-quarter that also reports utilities coded for its own home (43 or the rented sample unit's 40)",
     "A record whose property number names no owned property has no property class, and an insurance policy covering several properties takes the class of the most current one it names; both are our assumptions, and unresolved_property_dropped and insurance_least_current report the alternatives",
     "Shelter and utility records from CE sections we read no property code for take no property class; the UCC rules apply to them, and the receipt reports their records and dollars by leaf (shelter_and_utility_records_outside_expn_sections)",
     "The reproduction checks compare sums per unit, so they can't show a UCC our sets miss whose records net to zero in every unit",
-    "From 2021Q2 FMLI's apparel summary (APPAR) sums UCCs 720110, 720210 and 720310 alone; the CE's Interview groupings for 2021-2024 also list ten other apparel UCCs (420115, 430110, 430120, 440110, 440120, 440130, 440140, 440150, 440210 and 440900), and Garner and Munoz (2021, footnote 1) count all goods and services the CE identifies as apparel, so the runs' clothing falls short of that text in 4, 8, 12 and 16 of the 20 quarters of the 2022, 2023, 2024 and 2025 thresholds; no run measures the effect",
+    "Every run takes clothing from FMLI's apparel summary (APPAR), our assumption and a departure from Garner and Munoz (2021, footnote 1), who count all the goods and services the CE Division identifies as apparel; APPAR leaves out UCCs the CE's Interview groupings list under Apparel and services in every quarter: through 2021Q1, men's, boys' and women's shirts and sweaters (360420, 370125 and 380315), and from 2021Q2, when it sums 720110, 720210 and 720310 alone, ten other codes (420115, 430110, 430120, 440110, 440120, 440130, 440140, 440150, 440210 and 440900) and men's suits (360110, which the 2021 groupings list with no end quarter, the 2022-2024 files don't list and MTBI carries through 2025Q1); apparel_groupings adds all of these and apparel_ten_codes the ten alone, against the main run and, in definition_run_apparel, against fcsuti_bls_definition",
+    "No rule here applies slide 40's eight additional refinements; five of them (watches, jewelry, watch and jewelry repair, clothing rental and clothing storage) are among the codes APPAR's own formula leaves out from 2021Q2",
     "From 2023Q2 the Interview's dining-out question includes alcohol (UCC 790400), and the files carry no separate amount, so food away from home includes restaurant alcohol in 4 of the 20 quarters of the 2024 thresholds and 8 of the 2025 thresholds, while Garner and Munoz (2021, footnote 1) count no alcoholic beverages; no run can remove it",
     "We assume the estimation sample includes rent-free units (CUTENURE 5), with owners without mortgages for the tenure means, the group that holds them in Census's SPM tables ('Owner/no mortgage/rent free'); student housing (CUTENURE 6) stays out, as Schild (2023) documents, and the same passage also leaves rent-free units out, which we keep in, with the effect reported",
     "We assume member roles set the adult and child counts: reference persons, spouses and unmarried partners count as adults at any age, every other member under 18 counts as a child, and a member with no age counts as an adult",
@@ -537,6 +569,28 @@ def item_load_record(checks: list[dict]) -> dict:
             name: sum(check["records_by_class"][name] for check in checks)
             for name in checks[0]["records_by_class"]
         },
+        "apparel": {
+            "largest_unit_gap_dollars": max(
+                check["apparel"]["largest_unit_gap_dollars"]
+                for check in checks
+            ),
+            "dollars_outside_summary": sum(
+                check["apparel"]["dollars_outside_summary"] for check in checks
+            ),
+            "records_outside_summary": {
+                code: sum(
+                    check["apparel"]["records_outside_summary"].get(code, 0)
+                    for check in checks
+                )
+                for code in sorted(
+                    {
+                        code
+                        for check in checks
+                        for code in check["apparel"]["records_outside_summary"]
+                    }
+                )
+            },
+        },
     }
 
 
@@ -664,6 +718,77 @@ def item_definition_check(
             "after": int((units_after["shelter"] < 0).sum()),
         },
     }
+
+
+def apparel_rule_check(runs: dict, records: pd.DataFrame, target: int) -> dict:
+    """Largest unit errors of the apparel rules against what they add.
+
+    ``runs`` maps an apparel rule (``"fmli"`` included) to the prepared
+    expenditures of one run that differs in nothing else. Each unit's
+    clothing must rise by exactly its records the rule names, summed here
+    from the records themselves; every other component and the sample must
+    hold, and :data:`APPAREL_TEN_UCCS` must add nothing before
+    :data:`APPAREL_BREAK`.
+
+    Raises:
+        RuntimeError: Otherwise.
+    """
+    base = runs["fmli"]
+    index = unit_index(base)
+    factor = (
+        4.0
+        * base["inflation_factor"].to_numpy(dtype=float)
+        * (REFERENCE_RAW_SCALE / base["equiv_scale"]).to_numpy(dtype=float)
+    )
+    before = unit_components(base)
+    outside = (records["leaf"] == APPAREL_LEAF).to_numpy()
+    ten = outside & records["UCC"].isin(APPAREL_TEN_UCCS).to_numpy()
+    late = (
+        base["ce_year"].to_numpy(dtype=np.int64) * 10
+        + base["ce_quarter"].to_numpy(dtype=np.int64)
+        >= APPAREL_BREAK[0] * 10 + APPAREL_BREAK[1]
+    )
+    out = {}
+    for rule, use in (("groupings", outside), ("ten_codes", ten)):
+        frame = runs[rule]
+        if not index.equals(unit_index(frame)):
+            raise RuntimeError(
+                f"{target}: the {rule} apparel rule changed the sample"
+            )
+        after = unit_components(frame)
+        dollars = unit_sums(records, use, index)
+        errors = {
+            piece: float(
+                np.abs(
+                    (after[piece] - before[piece]).to_numpy()
+                    - (dollars * factor if piece == "clothing" else 0.0)
+                ).max(initial=0.0)
+            )
+            for piece in (
+                "food",
+                "clothing",
+                "shelter",
+                "utilities",
+                "telephone",
+                "internet",
+            )
+        }
+        if not all(
+            np.isfinite(e) and e <= UNIT_TOLERANCE for e in errors.values()
+        ):
+            raise RuntimeError(
+                f"{target}: the {rule} apparel rule misses by {errors}"
+            )
+        if rule == "ten_codes" and dollars[~late].any():
+            raise RuntimeError(
+                f"{target}: the ten codes add dollars before 2021Q2"
+            )
+        out[rule] = {
+            "largest_unit_error_dollars": errors,
+            "units_with_added_clothing": int((dollars != 0).sum()),
+            "units": len(base),
+        }
+    return out
 
 
 def grocery_allocation_check(item_checks: dict) -> dict:
@@ -1463,6 +1588,11 @@ def main() -> None:
         },
         "years": {},
     }
+    definition_apparel = {
+        name: {"apparel": rule, "years": {}}
+        for name, rule in DEFINITION_APPAREL.items()
+    }
+    apparel_checks = {}
     item_checks_by_year, cumulative_gate = {}, {}
     all_off_gap, written_checks = {}, {}
     for target in TARGETS:
@@ -1502,22 +1632,71 @@ def main() -> None:
             imputation,
             config.implicates,
         )
+        apparel_runs = {"fmli": prepared[MAIN_RUN].expenditures}
         for name, (steps, policy) in LEAVE_ONE_OUT.items():
+            prepared_variant = with_home_internet_bls(
+                build_detailed_items(base, records, steps),
+                target,
+                fcsuti,
+                steps,
+                policy,
+            )
+            if name in DEFINITION_APPAREL:
+                apparel_runs[steps.apparel] = prepared_variant.expenditures
             variant = compact_record(
-                with_home_internet_bls(
-                    build_detailed_items(base, records, steps),
-                    target,
-                    fcsuti,
-                    steps,
-                    policy,
-                ),
+                prepared_variant,
                 target,
                 imputation,
                 config.implicates,
             )
+            del prepared_variant
             leave_one_out[name]["years"][str(target)] = {
                 **variant,
                 "main_effect_percent": effect_percent(main, variant),
+            }
+        apparel_checks[str(target)] = {
+            MAIN_RUN: apparel_rule_check(apparel_runs, records, target)
+        }
+        del apparel_runs
+        definition_window = window(target, True)
+        definition_runs = {
+            rule: with_home_internet(
+                add_apparel(definition_window, records, rule), target, fcsuti
+            )
+            for rule in ("fmli", *DEFINITION_APPAREL.values())
+        }
+        apparel_checks[str(target)][DEFINITION_RUN] = apparel_rule_check(
+            {rule: r.expenditures for rule, r in definition_runs.items()},
+            records,
+            target,
+        )
+        definition_records = {
+            rule: compact_record(
+                prepared_run, target, imputation, config.implicates
+            )
+            for rule, prepared_run in definition_runs.items()
+        }
+        del definition_window, definition_runs
+        as_run = runs[DEFINITION_RUN]["years"][str(target)]
+        if any(
+            definition_records["fmli"][stage] != as_run[stage]["thresholds"]
+            for stage in ("without_home_internet", "without_in_kind")
+        ):
+            raise RuntimeError(
+                f"{target}: the apparel comparison misses {DEFINITION_RUN}"
+            )
+        largest_difference(
+            definition_records["fmli"]["with_in_kind"],
+            as_run["with_in_kind"]["thresholds"],
+            f"{target} apparel comparison against {DEFINITION_RUN}",
+            COMPONENT_TOLERANCE,
+        )
+        for name, rule in DEFINITION_APPAREL.items():
+            definition_apparel[name]["years"][str(target)] = {
+                **definition_records[rule],
+                "run_effect_percent": effect_percent(
+                    definition_records["fmli"], definition_records[rule]
+                ),
             }
         previous = compact_record(
             with_home_internet(window(target, False), target, fcsuti),
@@ -1701,6 +1880,11 @@ def main() -> None:
             "grocery_allocation_check": grocery_check,
             "leave_one_out": leave_one_out,
             "leave_one_out_ranking": ranking,
+            "definition_run_apparel": {
+                "run": DEFINITION_RUN,
+                "variants": definition_apparel,
+            },
+            "apparel_rule_check": apparel_checks,
             "cumulative": cumulative,
             "home_equity_stage_less_fcsuti_bls_definition_percent": (
                 cumulative_gate
