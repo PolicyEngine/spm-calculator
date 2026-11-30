@@ -993,7 +993,7 @@ former home, vacation home, land or business property
 | Home equity | UCCs 220313, 880110, 830203 and 880120 | Garner (2020), slide 40 |
 | Cross-tenure | Owners' rent UCCs and renter utilities (suffix 1); renters' owned-home UCCs, owned-home principal and owned-home utilities (suffix 2) | Our reading |
 | Former home | Records coded as a home the unit left in the reference period | Our reading |
-| Other property | Another rented unit, a property neither owned nor rented, land or business property, except rent-free units' utility records coded 43 and repair records coded 99 (our assumption, below) | Our reading |
+| Other property | Another rented unit, a property neither owned nor rented, land or business property, except rent-free units' utility-section records coded 43 and repair records coded 99 (our assumption, below) | Our reading |
 
 A record coded as the current home keeps its outlay against the vacation,
 cross-tenure, former-home and other-property rules, never against the first

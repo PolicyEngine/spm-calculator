@@ -62,8 +62,9 @@ property codes for codes 1-4: no record leaves for its code and none is
 shielded, so the UCC rules alone apply.
 
 For rent-free units (``CUTENURE`` 5) the shield applies whatever
-``current_residence`` says, and we assume the unit's own home carries either
-of two codes: a property neither owned nor rented (utility-section records at
+``current_residence`` says, and we assume the unit's own home carries, besides
+the codes that mark any unit's current home (``WHATPROP`` 40, for one), either
+of two more: a property neither owned nor rented (utility-section records at
 ``WHATPROP`` 43 and repair and maintenance records at ``CRMPROPI`` 99) or a
 rented vacation property (``WHATPROP`` 42). Records at both count as the current
 home. Counting 42 departs from that code's CE label and, for utilities,

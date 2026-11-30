@@ -933,8 +933,13 @@ def apply_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
     """Restrict raw FMLI columns to the food, shelter and utilities
     definitions in BLS's SPM papers and slides.
 
-    Clothing stays FMLI's apparel summary, which is narrower than Garner and
-    Munoz (2021), footnote 1.
+    Three departures from Garner and Munoz (2021), footnote 1, stay in the
+    result: clothing is FMLI's apparel summary, narrower than the footnote's;
+    from 2023Q2 food away from home holds restaurant alcohol; and, since FMLI's
+    summaries carry no property code, whatever shelter they hold on former
+    homes, other rented units and land or business property stays, as do
+    owners' utilities for such property under the renters' UCCs (suffix 1) or
+    as vacation-home coal, wood and other fuels.
 
     Garner and Munoz (2021,
     https://www.bls.gov/pir/spm/garner_spm_choices_03_15_21.pdf) restrict
