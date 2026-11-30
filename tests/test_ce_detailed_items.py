@@ -1519,6 +1519,25 @@ def test_the_apparel_gate_passes_what_the_rules_add(monkeypatch):
         assert max(record["largest_unit_error_dollars"].values()) <= 1e-6
 
 
+def test_the_apparel_gate_holds_on_a_window_before_the_break(monkeypatch):
+    """The 2019 and 2020 windows end before 2021Q2, so the ten codes select
+    no record at all."""
+    compare, runs, records = apparel_gate_runs(monkeypatch, 4)
+    year, quarter = items.APPAREL_BREAK
+
+    def early(table):
+        key = table["ce_year"] * 10 + table["ce_quarter"]
+        before = (key < year * 10 + quarter).to_numpy()
+        return table.loc[before].reset_index(drop=True)
+
+    runs = {rule: early(run) for rule, run in runs.items()}
+    records = early(records)
+    assert not records["UCC"].isin(items.APPAREL_TEN_UCCS).any()
+    out = compare.apparel_rule_check(runs, records, 2020)
+    assert out["groupings"]["units_with_added_clothing"] > 0
+    assert out["ten_codes"]["units_with_added_clothing"] == 0
+
+
 @pytest.mark.parametrize("rule", ["groupings", "ten_codes"])
 @pytest.mark.parametrize(
     "column, piece", [("APPARCQ", "clothing"), ("SHELTCQ", "shelter")]
@@ -1750,6 +1769,7 @@ def test_the_grocery_gate_needs_all_four_quarters():
 def test_components_receipt_holds_the_item_level_runs():
     from scripts.compare_ce_inkind_bls_shares import (
         ALL_OFF_TOLERANCE,
+        COUNTED_VARIANTS,
         CUMULATIVE,
         CUMULATIVE_ORDER,
         ITEM_RUNS,
@@ -1784,6 +1804,10 @@ def test_components_receipt_holds_the_item_level_runs():
     assert item["main_run"] == MAIN_RUN
     assert set(item["leave_one_out"]) == set(LEAVE_ONE_OUT)
     assert sorted(item["leave_one_out_ranking"]) == sorted(LEAVE_ONE_OUT)
+    for name in COUNTED_VARIANTS:
+        counted = item["leave_one_out"][name]["years"].values()
+        assert counted
+        assert {y["records_tagged_unlike_main"] for y in counted} == {0}
     # The receipt is written with sorted keys, so the path's order is a
     # list of its own.
     order = item["cumulative"]["order"]
@@ -1940,20 +1964,99 @@ def test_a_row_whose_rule_reaches_no_record_says_so():
     )
     from spm_calculator.ce_bls_shares import TENURES
 
-    def entry(value):
+    def entry(value, count):
         effect = {
             stage: {t: value for t in TENURES}
             for stage in ("without_in_kind", "with_in_kind")
         }
-        return {"years": {"2024": {"main_effect_percent": effect}}}
+        return {
+            "years": {
+                "2024": {
+                    "main_effect_percent": effect,
+                    "records_tagged_unlike_main": count,
+                }
+            }
+        }
 
     (name,) = NO_RECORD_VARIANTS
-    assert _effect_cells(name, entry(0.0), ["2024"]) == ["moves no record"]
+    assert _effect_cells(name, entry(0.0, 0), ["2024"]) == ["moves no record"]
+    # A threshold can't move when no record's tag does.
     with pytest.raises(ValueError, match="moves a threshold"):
-        _effect_cells(name, entry(1e-12), ["2024"])
-    assert _effect_cells("pay_kept", entry(0.0), ["2024"]) != [
+        _effect_cells(name, entry(1e-12, 0), ["2024"])
+    # One retagged record is enough for the row to print its effects.
+    for value in (0.0, 0.5):
+        assert _effect_cells(name, entry(value, 1), ["2024"]) != [
+            "moves no record"
+        ]
+    assert _effect_cells("pay_kept", entry(0.0, 0), ["2024"]) != [
         "moves no record"
     ]
+
+
+def test_the_record_count_is_the_variants_retagged_records():
+    from scripts.compare_ce_inkind_bls_shares import (
+        COUNTED_VARIANTS,
+        LEAVE_ONE_OUT,
+        MAIN_SAMPLE,
+        records_tagged_unlike,
+    )
+    from scripts.render_ce_inkind_bls_tables import NO_RECORD_VARIANTS
+
+    assert COUNTED_VARIANTS == NO_RECORD_VARIANTS
+    steps, policy = LEAVE_ONE_OUT["no_property_code_cross_tenure"]
+    assert steps == ItemSteps(no_property_code="cross_tenure")
+    assert policy == MAIN_SAMPLE
+    base = pd.DataFrame(
+        {
+            "ce_year": 2024,
+            "ce_quarter": 2,
+            "NEWID": [21, 11, 31],
+            "CUTENURE": [4, 1, 5],
+        }
+    )
+    rows = [
+        (230144, "RNTXRP", 21),  # a renter's
+        (230144, "RNTXRP", 31),  # a rent-free unit's
+        (230143, "MRPINS", 11),  # an owner's
+        (270907, "WATRPS", 11),
+    ]
+
+    def table(rows):
+        return pd.DataFrame(
+            {
+                "ce_year": 2024,
+                "ce_quarter": 2,
+                "NEWID": [row[2] for row in rows],
+                "UCC": [row[0] for row in rows],
+                "leaf": [row[1] for row in rows],
+                "expn_class": items._CLASS["none"],
+                "expn_class_least": items._CLASS["none"],
+                "amount": 1.0,
+            }
+        )
+
+    assert records_tagged_unlike(base, table(rows), steps) == 0
+    moved_rows = [*rows, (230144, "RNTXRP", 11), (270907, "WATRPS", 21)]
+    assert records_tagged_unlike(base, table(moved_rows), steps) == 2
+
+
+def test_the_code_42_variant_changes_that_rule_alone():
+    from scripts.compare_ce_inkind_bls_shares import (
+        LEAVE_ONE_OUT,
+        MAIN_SAMPLE,
+        MAIN_STEPS,
+    )
+
+    assert MAIN_STEPS.rent_free_vacation == "current"
+    assert LEAVE_ONE_OUT["rent_free_vacation_code_dropped"] == (
+        ItemSteps(rent_free_vacation="vacation"),
+        MAIN_SAMPLE,
+    )
+    # A rent-free unit's suffix-4 utility with a blank property code leaves
+    # as a rented vacation home's under either setting.
+    rows = [(260114, "ELCTRC", "unknown", 5)]
+    for rule in items.RENT_FREE_VACATION_RULES:
+        assert tagged(rows, ItemSteps(rent_free_vacation=rule)) == ["vacation"]
 
 
 def test_docs_page_has_no_receipt_placeholders():

@@ -470,8 +470,8 @@ def render_tables(receipt: dict) -> dict[str, str]:
             "BLS corrected",
             "Replication's definitions, package CPI",
             "Replication's definitions, FCSUti index",
-            "BLS's written shelter, utilities and food definitions, package CPI",
-            "BLS's written shelter, utilities and food definitions, FCSUti index",
+            "BLS's written shelter, utilities and food definitions (clothing narrower), package CPI",
+            "BLS's written shelter, utilities and food definitions (clothing narrower), FCSUti index",
         ],
         [
             [
@@ -568,8 +568,8 @@ def render_tables(receipt: dict) -> dict[str, str]:
             "Tenure",
             "Replication's definitions, package CPI",
             "Replication's definitions, FCSUti index",
-            "BLS's written shelter, utilities and food definitions, package CPI",
-            "BLS's written shelter, utilities and food definitions, FCSUti index",
+            "BLS's written shelter, utilities and food definitions (clothing narrower), package CPI",
+            "BLS's written shelter, utilities and food definitions (clothing narrower), FCSUti index",
         ],
         [
             [
@@ -605,7 +605,7 @@ VARIANT_NAMES = {
     "rent_free_unowned_code_dropped": "Rent-free units' records coded for a property neither owned nor rented kept as their own home's, against out",
     "insurance_least_current": "Insurance covering several properties at the most current one, against the least current",
     "unresolved_property_dropped": "Records whose property reference names no property kept, against out",
-    "no_property_code_cross_tenure": "2024Q2+ housing items without a property code kept for every tenure, against the cross-tenure rule",
+    "no_property_code_cross_tenure": "The four UCCs new in the 2024Q2 housing section kept for every tenure, against the cross-tenure rule",
     "apparel_groupings": "Clothing from FMLI's apparel summary, against that plus every code it leaves out that the CE's Interview groupings list, and men's suits (360110) from 2021Q2",
     "apparel_ten_codes": "Clothing from FMLI's apparel summary, against that plus the ten other-apparel codes it leaves out from 2021Q2",
     "tenure5_renter": "Rent-free units with owners without mortgages, against renters",
@@ -623,8 +623,8 @@ STAGE_NAMES = {
 }
 
 
-#: The variants whose rule reaches no record in the files, so the table says
-#: so rather than print an effect.
+#: The variants whose rule should reach no record in the files. When the
+#: receipt counts none, the table says so rather than print an effect.
 NO_RECORD_VARIANTS = ("no_property_code_cross_tenure",)
 
 
@@ -633,13 +633,18 @@ def _by_tenure(effects: dict) -> str:
 
 
 def _effect_cells(name: str, entry: dict, years: list[str]) -> list[str]:
-    """A leave-one-out row's cells.
+    """A leave-one-out row's cells: "moves no record" for a
+    :data:`NO_RECORD_VARIANTS` row whose record count is zero in every year,
+    else its effects.
 
     Raises:
-        ValueError: If a :data:`NO_RECORD_VARIANTS` row moves a threshold.
+        ValueError: If such a row tags no record unlike the main run and
+            still moves a threshold.
     """
     effects = [entry["years"][y]["main_effect_percent"] for y in years]
-    if name not in NO_RECORD_VARIANTS:
+    if name not in NO_RECORD_VARIANTS or any(
+        entry["years"][y]["records_tagged_unlike_main"] for y in years
+    ):
         return [_by_tenure(effect["with_in_kind"]) for effect in effects]
     if any(
         value != 0.0

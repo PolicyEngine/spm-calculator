@@ -542,7 +542,9 @@ class ItemSteps:
         """Garner and Munoz's (2021) written food, shelter and utilities
         definitions alone: pay, other lodging and vacation homes out,
         renters keeping every utility but rented vacation homes'. Clothing
-        stays FMLI's apparel summary, narrower than their footnote 1."""
+        stays FMLI's apparel summary, narrower than their footnote 1, food
+        keeps restaurant alcohol from 2023Q2, and no property code restricts
+        shelter or owners' utilities to the primary residence."""
         return cls(
             home_equity=False,
             cross_tenure=False,
@@ -1395,7 +1397,7 @@ def build_detailed_items(
     quarter's, so with :meth:`ItemSteps.all_off` every pair sums to FMLI's
     exactly.
 
-    Rules that empty a summary also zero it, so
+    Each rule's switch also zeroes the summaries below, so
     :func:`spm_calculator.ce_bls_shares.apply_bls_paper_definition` changes
     nothing after them: ``pay`` zeroes ``RNTAPY`` (moving any kept cents to
     ``RNTXRP``) and ``FDMAP``; ``other_lodging`` with ``vacation`` zeroes
