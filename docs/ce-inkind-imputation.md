@@ -941,8 +941,9 @@ lodging, both principal summaries, each utility and the vacation utility
 memos, and their composites) for every unit within half a cent. The UCC sets
 start from the
 [CE PUMD dictionary](https://www.bls.gov/cex/pumd/ce-pumd-interview-diary-dictionary.xlsx)'s
-formulas and follow what the files show, in three vintages (the dictionary
-doesn't date the 2023Q2 and 2024Q2 changes): from 2023Q2, food
+formulas and follow what the files show, in three vintages (the dictionary's
+formulas for food away from home, other lodging, maintenance, rent, and water and
+public services carry none of these changes): from 2023Q2, food
 away from home adds UCCs 190905 and 790400 and drops 190901, 790410 and
 790430, and other lodging drops 220212, 240313 and 240323 and adds 320626;
 from 2024Q2, `GROCER` (790210 + 190904) replaces `FOOD`, maintenance drops
@@ -1002,9 +1003,10 @@ other record keeps its outlay whatever property it names. Turning the
 current-residence rule off drops every use of the property codes for codes
 1–4: no record leaves for its code, and none keeps its outlay as the current
 home, so the UCC rules alone apply. Cross-tenure rules key on `CUTENURE` and
-never apply to rent-free units (code 5). Every tenure keeps the four UCCs new in
-the 2024Q2 housing section (230143, 230144, 270906 and 270907), which carry no
-property code, our assumption; the receipt reports their dollars, and
+never apply to rent-free units (code 5). Every tenure keeps the four shelter and
+utility UCCs new in the 2024Q2 housing section (230143, 230144, 270906 and
+270907), which carry no property code, our assumption; the receipt reports their
+dollars, and
 `no_property_code_cross_tenure` applies the cross-tenure rule to them. That
 moves no record in the 2024Q2–2025Q1 files: owners alone carry 230143 (in
 `MRPINS`) and 270907 ("Septic tank cleaning (owner)" in the CE's 2024 Interview

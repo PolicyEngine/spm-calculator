@@ -401,7 +401,7 @@ LIMITATIONS = [
     "We assume the estimation sample includes rent-free units (CUTENURE 5), with owners without mortgages for the tenure means, the group that holds them in Census's SPM tables ('Owner/no mortgage/rent free'); student housing (CUTENURE 6) stays out, as Schild (2023) documents, and the same passage also leaves rent-free units out, which we keep in, with the effect reported",
     "We assume member roles set the adult and child counts: reference persons, spouses and unmarried partners count as adults at any age, every other member under 18 counts as a child, and a member with no age counts as an adult",
     "BLS's SPM methods page says the CE Interview has asked about food and nonfood groceries combined since April 2023 and, for its 2024 and 2025 thresholds, derives food at home as 80 percent of UCC 790210; it names neither UCC 190904 nor which quarters' files the rule covers; in the 2023Q2-2024Q1 MTBI files every unit's UCC 790240 equals 80 percent of its 790210 within half a cent (grocery_allocation_check), so the main run's food at home is 80 percent of 790210 plus 190904 on every file from 2023Q2, as FMLI's own food at home is on the 2023Q2-2024Q1 files; adding 190904 in full and keeping FMLI's food at home on earlier files are our assumptions, with food_no_190904 and food_all_quarters reporting the alternatives; the other runs' food at home holds 190904 too, in FMLI's summary through 2024Q1 and at 80 percent, inside GROCER, from 2024Q2",
-    "The four UCCs new in the 2024Q2 housing section (230143, 230144, 270906 and 270907), which carry no property code, stay for every tenure (our assumption); the receipt reports their dollars, and no_property_code_cross_tenure applies the cross-tenure rule to them, and records_tagged_unlike_main counts the records that retags (in the 2024Q2-2025Q1 files, owners alone carry 230143 and 270907, renters and rent-free units alone carry 230144, and renters alone 270906); that section's other shelter and utility records (UCCs 230114 and 230150) carry no property code either and follow the UCC and cross-tenure rules",
+    "The four shelter and utility UCCs new in the 2024Q2 housing section (230143, 230144, 270906 and 270907), which carry no property code, stay for every tenure (our assumption); the receipt reports their dollars, and no_property_code_cross_tenure applies the cross-tenure rule to them, and records_tagged_unlike_main counts the records that retags (in the 2024Q2-2025Q1 files, owners alone carry 230143 and 270907, renters and rent-free units alone carry 230144, and renters alone 270906); that section's other shelter and utility records (UCCs 230114 and 230150) carry no property code either and follow the UCC and cross-tenure rules",
     "The rental-assistance imputation's paid rent includes rent for rented units other than the unit the CE interviewed (RNT SAMP_UN 2), which the item-level runs remove from shelter",
     "Leave-one-out effects let a rule's records fall to the next rule that matches, so each measures what that rule alone removes, and the effects need not add to the cumulative path's; turning current residence off drops every use of the property codes for codes 1-4, the current-home shield included, so that row measures the property-code rules as a whole",
 ]
@@ -649,8 +649,7 @@ def item_definition_check(
     exactly the dollars its tagged records hold, summed here from the
     records themselves (food also moves by the food-at-home rule), with
     clothing, telephone and home internet unchanged. Home-equity records
-    alone must give each
-    unit's MTBI home-equity amounts.
+    alone must give each unit's MTBI home-equity amounts.
     """
     off_steps = ItemSteps.all_off()
     before = with_home_internet_item_level(
@@ -955,8 +954,7 @@ def written_stage_check(
     package's sample with BLS's FCSUti index, so each unit keeps its price
     factor and scale. Each unit's shelter, food, clothing, telephone and
     home internet must match, and its utilities must differ by its records
-    for
-    :data:`VACATION_FUELS`: UCC 250913 for owners (``CUTENURE`` 1-3) and
+    for :data:`VACATION_FUELS`: UCC 250913 for owners (``CUTENURE`` 1-3) and
     250914 for every unit. Each component may also differ by the unit's own
     reproduction residuals over its :data:`RESIDUAL_SUMMARIES`, read from
     ``base`` (raw FMLI rows) and ``records`` (:func:`summary_residuals`) and

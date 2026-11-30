@@ -1778,6 +1778,7 @@ def test_components_receipt_holds_the_item_level_runs():
         RESIDUAL_SUMMARIES,
         STAGES,
         UNIT_TOLERANCE,
+        UNMOVED_COMPONENTS,
     )
     from spm_calculator.ce_item_sample import ItemSamplePolicy
 
@@ -1841,6 +1842,12 @@ def test_components_receipt_holds_the_item_level_runs():
         }
         assert check["mtbi_items"]["largest_unit_gap_dollars"] <= 0.005
         mtbi = check["mtbi_items"]
+        # Every window holds quarters before 2021Q2, which carry OTHAPL.
+        for gap in (
+            "largest_unit_gap_dollars",
+            "largest_other_apparel_gap_dollars",
+        ):
+            assert 0 <= mtbi["apparel"][gap] <= items.REPRODUCTION_TOLERANCE
         assert set(mtbi["linked_records"]) <= set(items.EXPN_SECTIONS)
         assert set(
             mtbi["shelter_and_utility_records_outside_expn_sections"]
@@ -1865,15 +1872,18 @@ def test_components_receipt_holds_the_item_level_runs():
                 <= items.REPRODUCTION_TOLERANCE
                 * len(RESIDUAL_SUMMARIES[piece])
             )
-        # Every unit sits within its bound: home internet exactly, the other
-        # components within their reproduction residuals.
+        # Every unit sits within its bound: clothing, telephone and home
+        # internet exactly, the other components within their reproduction
+        # residuals.
         assert (
             max(written["largest_unit_excess_over_bound_dollars"].values())
             <= 0
         )
-        assert (
-            written["largest_unit_error_dollars"]["internet"] <= UNIT_TOLERANCE
-        )
+        for piece in UNMOVED_COMPONENTS:
+            error = written["largest_unit_error_dollars"][piece]
+            assert error <= UNIT_TOLERANCE
+            fmli = receipt["definition_check"][year]
+            assert fmli["largest_unit_error_dollars"][piece] <= UNIT_TOLERANCE
         stages = item["cumulative"]["years"][year]
         assert set(stages) == set(order)
         # Each stage's effect is over the stage before it on the path.

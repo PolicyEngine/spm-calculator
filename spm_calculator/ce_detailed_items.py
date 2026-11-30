@@ -15,7 +15,9 @@ unit, or one no FMLI summary sums.
 The sets start from the CE PUMD dictionary's formulas
 (https://www.bls.gov/cex/pumd/ce-pumd-interview-diary-dictionary.xlsx) and
 follow what the 2014Q2-2025Q1 files show. Three vintages differ; the
-dictionary doesn't date the 2023Q2 and 2024Q2 changes:
+dictionary's formulas for food away from home, other lodging, maintenance,
+rent and rental costs, and water and public services carry none of these
+changes:
 
 - from 2023Q2, food away from home adds UCCs 190905 and 790400 and drops
   190901, 790410 and 790430, and other lodging drops 220212, 240313 and
@@ -61,9 +63,9 @@ shielded, so the UCC rules alone apply.
 
 For rent-free units (``CUTENURE`` 5) the shield applies whatever
 ``current_residence`` says, and we assume the unit's own home carries either
-of two codes: a property neither owned nor rented (utilities at ``WHATPROP``
-43 and repair and maintenance records at ``CRMPROPI`` 99) or a rented
-vacation property (``WHATPROP`` 42). Records at both count as the current
+of two codes: a property neither owned nor rented (utility-section records at
+``WHATPROP`` 43 and repair and maintenance records at ``CRMPROPI`` 99) or a
+rented vacation property (``WHATPROP`` 42). Records at both count as the current
 home. Counting 42 departs from that code's CE label and, for utilities,
 from the CE's titles for the UCCs those records carry (rented vacation).
 Each has a switch (``rent_free_unowned``, ``rent_free_vacation``).
@@ -160,8 +162,9 @@ APPAREL_RULES = ("fmli", "groupings", "ten_codes")
 PAY_UCCS = (800700, 800710)
 OTHER_LODGING_UCCS = (210210, 210310)
 HOME_EQUITY_ALL = tuple(u for pair in HOME_EQUITY_UCCS.values() for u in pair)
-#: The UCCs new in the 2024Q2 HSV section, which carries no property code;
-#: every tenure keeps them (our assumption) and the receipts report them.
+#: The shelter and utility UCCs new in the 2024Q2 HSV section, which carries
+#: no property code; every tenure keeps them (our assumption) and the receipts
+#: report them.
 #: HSV's other shelter and utility UCCs, 230114 and 230150, follow the UCC
 #: and cross-tenure rules.
 NO_PROPERTY_CODE_UCCS = (230143, 230144, 270906, 270907)
