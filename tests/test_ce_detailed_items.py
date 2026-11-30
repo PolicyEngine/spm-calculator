@@ -65,8 +65,8 @@ RULES = (
 )
 
 
-#: The fields that hold a reading or assumption about property codes: the
-#: default and its alternatives.
+#: The fields that hold an assumption about property codes: the default and
+#: its alternative.
 CODE_FIELDS = {
     "rent_free_vacation": items.RENT_FREE_VACATION_RULES,
     "rent_free_unowned": items.RENT_FREE_UNOWNED_RULES,
@@ -151,14 +151,13 @@ def test_steps_validate_and_name_the_main_run():
         ItemSteps(food_at_home="sometimes")
     with pytest.raises(TypeError):
         ItemSteps(pay=1)
-    # Each property-code field has alternatives, and no default but the
-    # first.
+    # Each property-code assumption has one alternative, and no default
+    # but the first.
     for field, allowed in CODE_FIELDS.items():
         assert getattr(main, field) == allowed[0]
         assert getattr(off, field) == allowed[0]
         assert getattr(written, field) == allowed[0]
-        for other in allowed[1:]:
-            assert ItemSteps(**{field: other}).to_dict()[field] == other
+        assert ItemSteps(**{field: allowed[1]}).to_dict()[field] == allowed[1]
         with pytest.raises(ValueError, match=field):
             ItemSteps(**{field: "other"})
 
@@ -331,12 +330,12 @@ def test_main_rules_on_the_hand_bundle(tmp_path):
     # unit's rent, trip lodging and home equity go.
     np.testing.assert_allclose(kept(out, "SHELT"), [300.0, 900.0, 0.0])
     np.testing.assert_allclose(kept(out, "EMRTPNO"), [0.0, 0.0, 0.0])
-    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 40.0])
+    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 52.0])
     np.testing.assert_allclose(kept(out, "FOOD"), [0.0, 0.0, 0.0])
     assert out["item_removed_cross_tenure"].tolist() == [400.0, 25.0, 0.0]
     assert out["item_removed_former_home"].tolist() == [50.0, 0.0, 0.0]
     assert out["item_removed_home_equity"].tolist() == [105.0, 0.0, 0.0]
-    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 12.0]
+    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 0.0]
     assert out["item_removed_pay"].tolist() == [20.0, 0.0, 600.0]
     # Renters keep every utility but rented vacation homes' under
     # Garner and Munoz's reading.
@@ -345,7 +344,7 @@ def test_main_rules_on_the_hand_bundle(tmp_path):
         records,
         dataclasses.replace(ItemSteps(), renter_utilities="garner2021"),
     )
-    np.testing.assert_allclose(kept(garner, "UTIL"), [100.0, 105.0, 40.0])
+    np.testing.assert_allclose(kept(garner, "UTIL"), [100.0, 105.0, 52.0])
 
 
 def test_rent_free_code_switches_on_the_hand_bundle(tmp_path):
@@ -362,11 +361,7 @@ def test_rent_free_code_switches_on_the_hand_bundle(tmp_path):
         return build_detailed_items(frame, records, steps)
 
     for current_residence in (True, False):
-        for rule, utilities in (
-            ("vacation", 40.0),
-            ("vacation_beside_own_home", 40.0),
-            ("current", 52.0),
-        ):
+        for rule, utilities in (("vacation", 40.0), ("current", 52.0)):
             out = build(
                 current_residence=current_residence, rent_free_vacation=rule
             )
@@ -376,28 +371,17 @@ def test_rent_free_code_switches_on_the_hand_bundle(tmp_path):
                 10.0,
                 52.0 - utilities,
             ]
-    # Without its 43 record, the unit's 42 record stays under the rule that
-    # drops it only beside the unit's own home.
-    lone = records.loc[
-        ~((records["NEWID"] == 3) & (records["UCC"] == 260111)).to_numpy()
-    ]
-    thin = frame.copy()
-    thin.loc[2, ["ELCTRCPQ", "UTILPQ"]] -= 40.0
-    for rule, utilities in (
-        ("vacation", 0.0),
-        ("vacation_beside_own_home", 12.0),
-        ("current", 12.0),
-    ):
-        out = build_detailed_items(
-            thin, lone, ItemSteps(rent_free_vacation=rule)
+    for rule, utilities in (("vacation", 0.0), ("current", 12.0)):
+        out = build(
+            rent_free_vacation=rule, rent_free_unowned="other_property"
         )
-        np.testing.assert_allclose(kept(out, "UTIL")[2], utilities)
-    out = build(
-        rent_free_vacation="vacation", rent_free_unowned="other_property"
-    )
-    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 0.0])
-    assert out["item_removed_other_property"].tolist() == [0.0, 0.0, 40.0]
-    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 12.0]
+        np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, utilities])
+        assert out["item_removed_other_property"].tolist() == [0.0, 0.0, 40.0]
+        assert out["item_removed_vacation"].tolist() == [
+            30.0,
+            10.0,
+            12.0 - utilities,
+        ]
 
 
 #: Records that reach the property-code rules: a vacation-home property tax
@@ -457,12 +441,12 @@ def test_property_codes_reach_vacation_and_other_property(tmp_path):
     # The vacation-home property tax leaves by its property code alone,
     # the land tax and the renter's rent for another unit as other
     # property, and the shield keeps the owner's rent for its own unit.
-    assert out["item_removed_vacation"].tolist() == [75.0, 10.0, 12.0]
+    assert out["item_removed_vacation"].tolist() == [75.0, 10.0, 0.0]
     assert out["item_removed_other_property"].tolist() == [80.0, 200.0, 0.0]
     assert out["item_removed_cross_tenure"].tolist() == [400.0, 25.0, 0.0]
     assert out["item_removed_former_home"].tolist() == [50.0, 0.0, 0.0]
     np.testing.assert_allclose(kept(out, "SHELT"), [360.0, 900.0, 0.0])
-    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 40.0])
+    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 52.0])
 
 
 def test_current_residence_off_drops_property_codes_for_codes_1_to_4(
@@ -481,11 +465,11 @@ def test_current_residence_off_drops_property_codes_for_codes_1_to_4(
     assert out["item_removed_other_property"].tolist() == [0.0, 0.0, 0.0]
     # Vacation and cross-tenure by UCC only: the owner's rent for its own
     # unit loses the shield and leaves as cross-tenure.
-    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 12.0]
+    assert out["item_removed_vacation"].tolist() == [30.0, 10.0, 0.0]
     assert out["item_removed_cross_tenure"].tolist() == [460.0, 25.0, 0.0]
     np.testing.assert_allclose(kept(out, "SHELT"), [475.0, 1100.0, 0.0])
-    # The rent-free unit's rented-vacation utility leaves by its UCC.
-    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 40.0])
+    # The rent-free unit keeps its rented-vacation-coded utility.
+    np.testing.assert_allclose(kept(out, "UTIL"), [100.0, 80.0, 52.0])
 
 
 @settings(max_examples=40, deadline=None)
@@ -833,6 +817,7 @@ def synthetic(
         "MRTPRNO": leaf["MRTPRNO"],
         "UTIL": sum(leaf[k] for k in items.UTILITY_LEAVES) + telephone,
         "TELEPH": telephone,
+        "APPAR": np.zeros(n),
         **memo,
     }
     frame = units.copy()
@@ -1108,9 +1093,8 @@ def test_grocery_only_rule_drops_190904_from_2023q2(seed):
     )
 
 
-def tagged(rows, steps=ItemSteps(), units=None) -> list[str]:
-    """Reasons for hand records, each (UCC, leaf, class, CUTENURE); every
-    record is its own unit's unless ``units`` names the units."""
+def tagged(rows, steps=ItemSteps()) -> list[str]:
+    """Reasons for hand records, each (UCC, leaf, class, CUTENURE)."""
     classes = np.array([CLASS[row[2]] for row in rows], dtype=np.int8)
     records = pd.DataFrame(
         {
@@ -1120,9 +1104,6 @@ def tagged(rows, steps=ItemSteps(), units=None) -> list[str]:
             ),
             "expn_class": classes,
             "expn_class_least": classes,
-            "ce_year": 2019,
-            "ce_quarter": 3,
-            "NEWID": range(len(rows)) if units is None else units,
         }
     )
     tenure = np.array([row[3] for row in rows], dtype=float)
@@ -1138,11 +1119,7 @@ def test_rent_free_units_property_codes():
     # With the current-residence rule on or off, a rent-free unit's
     # 43-coded utility stays, and its 42-coded one follows its own switch.
     for current in (True, False):
-        for rule, reason in (
-            ("vacation", "vacation"),
-            ("vacation_beside_own_home", "kept"),
-            ("current", "kept"),
-        ):
+        for rule, reason in (("vacation", "vacation"), ("current", "kept")):
             steps = ItemSteps(
                 current_residence=current, rent_free_vacation=rule
             )
@@ -1159,92 +1136,32 @@ def test_rent_free_units_property_codes():
     assert tagged(owner_coded) == ["kept", "cross_tenure", "kept"]
 
 
-def test_code_42_leaves_beside_a_rent_free_units_own_home():
-    """The third rule reads the unit's utility records alone, quarter by
-    quarter, and never a paying unit's."""
-    vacation = (260114, "ELCTRC", "rented_vacation", 5)
-    beside = {
-        "nothing": None,
-        "own home, 43": (260111, "ELCTRC", "not_owned_or_rented", 5),
-        "own home, 40": (270211, "WATRPS", "current", 5),
-        "another unit, 41": (260111, "ELCTRC", "other_rental", 5),
-        "a second rented vacation utility": (
-            250212,
-            "FULOIL",
-            "rented_vacation",
-            5,
-        ),
-        "a repair at 99": (230112, "MRPINS", "not_owned_or_rented", 5),
-        "rent for the home": (210110, "RNTXRP", "current", 5),
-    }
-    rows, units = [], []
-    for unit, other in enumerate(beside.values()):
-        rows += [vacation] if other is None else [vacation, other]
-        units += [unit] * (1 if other is None else 2)
-    steps = ItemSteps(rent_free_vacation="vacation_beside_own_home")
-    reasons = tagged(rows, steps, units)
-    first = [units.index(unit) for unit in range(len(beside))]
-    assert dict(zip(beside, (reasons[i] for i in first))) == {
-        name: "vacation" if name.startswith("own home") else "kept"
-        for name in beside
-    }
-    # The other records keep the reason they have under every rule.
-    others = [i for i in range(len(rows)) if i not in first]
-    plain = tagged(rows, ItemSteps(rent_free_vacation="current"), units)
-    for i in others:
-        if rows[i][2] != "rented_vacation":
-            assert reasons[i] == plain[i]
-    # A renter's rented vacation home leaves with or without its own home's
-    # utilities.
-    renter = [(*row[:3], 4) for row in rows[1:3]]
-    assert tagged(renter, steps, [1, 1])[0] == "vacation"
-    assert tagged(renter[:1], steps) == ["vacation"]
-    # The same NEWID in another quarter isn't beside it.
-    records = pd.DataFrame(
-        {
-            "leaf": ["ELCTRC", "ELCTRC"],
-            "expn_class": [
-                CLASS["rented_vacation"],
-                CLASS["not_owned_or_rented"],
-            ],
-            "ce_year": [2019, 2019],
-            "ce_quarter": [3, 4],
-            "NEWID": [1, 1],
-        }
-    )
-    own = items.own_home_reported(records, np.array([5, 5]))
-    assert own.tolist() == [False, True]
-    with pytest.raises(ValueError, match="vacation_beside_own_home"):
-        items.home_class(
-            np.array([CLASS["rented_vacation"]]), np.array([5]), steps
-        )
-
-
 @settings(max_examples=60, deadline=None)
 @given(st.integers(0, 2**32 - 1), steps_strategy())
 def test_the_code_42_rules_nest(seed, steps):
-    """Every record the rule beside the own home drops, dropping all 42
-    drops too, and it keeps no record keeping all 42 drops; only rent-free
-    units' 42-coded records differ."""
+    """Keeping code 42 removes no record that dropping it keeps, and only
+    rent-free units' 42-coded records differ."""
     frame, records = synthetic(seed)
     tenure = frame.set_index("NEWID").loc[records["NEWID"], "CUTENURE"]
     tenure = tenure.to_numpy(dtype=float)
-    gone = {
-        rule: tag_records(
+    kept_, dropped = (
+        tag_records(
             records,
             tenure,
             dataclasses.replace(steps, rent_free_vacation=rule),
         )
-        > 0
-        for rule in items.RENT_FREE_VACATION_RULES
-    }
-    split = gone["vacation_beside_own_home"]
-    assert not (gone["current"] & ~split).any()
-    assert not (split & ~gone["vacation"]).any()
-    coded = (tenure == 5) & (
-        records["expn_class"].to_numpy() == CLASS["rented_vacation"]
+        for rule in ("current", "vacation")
     )
-    assert coded[gone["vacation"] != gone["current"]].all()
+    assert not ((kept_ > 0) & (dropped == 0)).any()
+    column = (
+        "expn_class_least"
+        if steps.insurance_precedence == "least_current"
+        else "expn_class"
+    )
+    coded = (tenure == 5) & (
+        records[column].to_numpy() == CLASS["rented_vacation"]
+    )
+    assert coded[kept_ != dropped].all()
 
 
 def test_rent_free_switches_reach_only_rent_free_units():
@@ -1256,14 +1173,8 @@ def test_rent_free_switches_reach_only_rent_free_units():
     ]
     main = tagged(rows)
     for field in ("rent_free_vacation", "rent_free_unowned"):
-        moved = [
-            row
-            for other in CODE_FIELDS[field][1:]
-            for row, a, b in zip(
-                rows, main, tagged(rows, ItemSteps(**{field: other}))
-            )
-            if a != b
-        ]
+        changed = tagged(rows, ItemSteps(**{field: CODE_FIELDS[field][1]}))
+        moved = [r for r, a, b in zip(rows, main, changed) if a != b]
         assert moved and all(row[3] == 5 for row in moved)
 
 

@@ -970,7 +970,7 @@ former home, vacation home, land or business property
 |---|---|---|
 | Meals and rent as pay | UCCs 800700 and 800710 | [Garner and Munoz (2021)](https://www.bls.gov/pir/spm/garner_spm_choices_03_15_21.pdf); Garner (2020), slide 40 |
 | Other lodging | Trip lodging and school housing, UCCs 210210 and 210310 | Garner and Munoz (2021): primary residence only; Garner (2020), slide 40 |
-| Vacation homes | The rest of `OTHLOD`, vacation principal, owned and rented vacation utilities (UCC suffixes 3 and 4, 250913 and 250914 included), and shelter and utility records coded as a vacation home | Garner and Munoz (2021), footnote 1; Garner (2020), slide 40 |
+| Vacation homes | The rest of `OTHLOD`, vacation principal, owned and rented vacation utilities (UCC suffixes 3 and 4, 250913 and 250914 included), and shelter and utility records coded as a vacation home, except rent-free units' utilities coded as a rented vacation property (our assumption, below) | Garner and Munoz (2021), footnote 1; Garner (2020), slide 40 |
 | Home equity | UCCs 220313, 880110, 830203 and 880120 | Garner (2020), slide 40 |
 | Cross-tenure | Owners' rent UCCs and renter utilities (suffix 1); renters' owned-home UCCs, owned-home principal and owned-home utilities (suffix 2) | Our reading |
 | Former home | Records coded as a home the unit left in the reference period | Our reading |
@@ -993,25 +993,25 @@ moves no record in the 2024Q2–2025Q1 files: owners alone carry 230143 (in
 groupings), and renters and rent-free units alone carry 230144 (in `RNTXRP`) and
 270906 ("Septic tank cleaning (renter)").
 
-**Rent-free units' property codes.** Rent-free units report utilities under the
-CE's codes for a rented vacation property (`WHATPROP` 42) and for a property
-neither owned nor rented (43). We assume a rent-free unit's own home carries the
-second, so its utilities at 43 and its repair and maintenance records at
-`CRMPROPI` 99 ("Property not owned or rented by CU") count as its current home,
-with the current-residence rule on or off. For the first, the main run follows the
-code's label: those utilities leave with vacation homes, as every unit's do. The
+**Rent-free units' property codes.** Rent-free units report utilities under two
+CE codes: "Rented Vacation Property" (`WHATPROP` 42) and "Property not owned or
+rented by CU" (43; `CRMPROPI` 99 on repairs). We assume both are the unit's own
+home, so its utilities at either, and its repair and maintenance records at 99,
+count as its current home, with the current-residence rule on or off. Counting 42
+departs from that code's label. The
 [2015 questionnaire](https://www.bls.gov/cex/capi/2015/csxsection4d.htm) lists
 both as answers to "Which property was the bill for?", and neither it nor the CE
 dictionary says which one a unit that neither owns nor rents gives its own home.
-Of the 2,282 rent-free unit-quarters with utility records in 2014Q2–2025Q1, 710
-have one coded 42; 650 of those have none coded 43 or 40 ("Rented sample unit"),
-57 have one coded 43 and 3 have one coded 40. Rent-free units hold 4,325 of the
-8,502 utility records coded 42 (3,528 of the 242,295 unit-quarters are rent-free).
-`rent_free_vacation_code_kept` counts 42 as a rent-free unit's own home,
-`rent_free_vacation_code_beside_own_home` drops it only in a unit-quarter that
-also reports utilities coded 43 or for the unit's current residence, and
-`rent_free_unowned_code_dropped` treats 43 and 99 as another property. All three
-keep rent-free units in the sample.
+Some of the records coded 42 may be real vacation homes.
+
+In the MTBI utility records of 2014Q2–2025Q1, rent-free units are 3,528 of 242,295
+unit-quarters and hold 4,325 of the 8,502 records coded 42. Of those 3,528, 710
+(201 in 1,000) report one, against 816 of the 237,938 owners' and renters'
+unit-quarters (3 in 1,000). Of the 710, 650 report no utility coded 43 or 40
+("Rented sample unit"), 57 report one coded 43 and 3 report one coded 40.
+`rent_free_vacation_code_dropped` drops every rent-free unit's utilities coded 42,
+as the code's label reads, and `rent_free_unowned_code_dropped` treats 43 and 99
+as another property. Both keep rent-free units in the sample.
 
 **Renters' utilities.** Garner and Munoz (2021, footnote 1) count renters'
 utilities for any property but a rented vacation home, and
@@ -1511,7 +1511,7 @@ implicates' spread supplies 45–55% of each rise's variance.
 - BLS's written shelter, utilities and food definitions come from Garner and
   Munoz (2021) and slide 40 of Garner (2020); clothing in those runs stays
   FMLI's apparel summary. BLS's thresholds also carry later refinements and corrections,
-  so its current practice may differ. FMLI's vacation-home utility summaries
+  so its method may differ. FMLI's vacation-home utility summaries
   leave out coal, wood and other fuels for vacation homes, so the definition
   runs keep those fuels.
 - We hold each band fixed when we compare growth with BLS, and BLS publishes

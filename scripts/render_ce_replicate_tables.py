@@ -31,7 +31,8 @@ RUN_NAMES = {
     "package": "Package composite CPI",
     "fcsuti": "BLS's FCSUti index",
 }
-#: The runs with BLS's written definitions, by deflator.
+#: The runs with BLS's written food, shelter and utilities definitions, by
+#: deflator.
 DEFINITION_RUN_NAMES = {
     "package_bls_definition": "Package composite CPI",
     "fcsuti_bls_definition": "BLS's FCSUti index",

@@ -5,8 +5,11 @@ with and without the in-kind stage, under each of the CE's 44 replicate
 weights, for every target year
 from 2019 to 2025, with the package's composite CPI and with BLS's
 published FCSUti index (``spm_calculator.ce_replicates``), each with the
-replication's own definitions and with BLS's written definitions
-(``spm_calculator.ce_bls_shares.apply_bls_paper_definition``), and, for
+replication's own definitions and with BLS's written food, shelter and
+utilities definitions
+(``spm_calculator.ce_bls_shares.apply_bls_paper_definition``; clothing stays
+FMLI's apparel summary, narrower than Garner and Munoz (2021), footnote 1),
+and, for
 the two item-level runs (``fcsuti_item_level`` and ``package_item_level``),
 with food, shelter and utilities rebuilt from MTBI records on the
 member-file sample with rent-free units (``spm_calculator.ce_detailed_items``
@@ -125,7 +128,8 @@ AMOUNT_SPAN = (2022, 2025)
 AMOUNTS = ("imputed_total", "rental_assistance_per_renter", "school_lunch")
 #: The components receipt's per-implicate field for each amount.
 AMOUNT_FIELDS = {name: f"{name}_by_implicate" for name in AMOUNTS}
-#: Run name -> (deflator, BLS's written definitions applied), as in
+#: Run name -> (deflator, BLS's written food, shelter and utilities
+#: definitions applied), as in
 #: scripts/compare_ce_inkind_bls_shares.py.
 RUNS = {
     "package": ("package", False),
@@ -193,7 +197,9 @@ METHOD = {
         "full-sample records before any replicate runs, removing each "
         "unit's other lodging, rent and meals as pay, vacation-home "
         "principal and utilities, and home-equity principal and interest "
-        "(MTBI UCCs 830203, 880120, 220313 and 880110)"
+        "(MTBI UCCs 830203, 880120, 220313 and 880110); clothing stays "
+        "FMLI's apparel summary, narrower than Garner and Munoz (2021), "
+        "footnote 1"
     ),
     "item_level": (
         "the fcsuti_item_level and package_item_level runs rebuild each "

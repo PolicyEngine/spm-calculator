@@ -59,14 +59,12 @@ property codes for codes 1-4: no record leaves for its code and none is
 shielded, so the UCC rules alone apply.
 
 For rent-free units (``CUTENURE`` 5) the shield applies whatever
-``current_residence`` says, and records coded for a property neither owned
-nor rented (utilities at ``WHATPROP`` 43 and repair and maintenance records
-at ``CRMPROPI`` 99) count as the current home: we assume a rent-free unit's
-own home carries that code. Records coded for a rented vacation property
-(``WHATPROP`` 42) leave as vacation, as they do for every unit; two
-alternatives keep them all as the unit's own home, or drop them only in a
-unit-quarter that also reports utilities coded for its own home. Each has a
-switch (``rent_free_unowned``, ``rent_free_vacation``).
+``current_residence`` says, and we assume the unit's own home carries either
+of two codes: a property neither owned nor rented (utilities at ``WHATPROP``
+43 and repair and maintenance records at ``CRMPROPI`` 99) or a rented
+vacation property (``WHATPROP`` 42). Records at both count as the current
+home. Counting 42 departs from that code's CE label. Each has a switch
+(``rent_free_unowned``, ``rent_free_vacation``).
 
 Turning a rule off lets its records fall to the next rule that matches, so
 a leave-one-out effect measures what that rule alone removes. Since
@@ -139,14 +137,8 @@ REMOVAL_REASONS = REASONS[1:]
 
 #: How a rent-free unit's records coded for a rented vacation property
 #: (``WHATPROP`` 42) and for a property neither owned nor rented
-#: (``WHATPROP`` 43, ``CRMPROPI`` 99) count. The first field's third rule
-#: counts code 42 as a vacation property only in a unit-quarter that also
-#: reports utilities for its own home.
-RENT_FREE_VACATION_RULES = (
-    "vacation",
-    "current",
-    "vacation_beside_own_home",
-)
+#: (``WHATPROP`` 43, ``CRMPROPI`` 99) count.
+RENT_FREE_VACATION_RULES = ("current", "vacation")
 RENT_FREE_UNOWNED_RULES = ("current", "other_property")
 #: Which property an insurance policy covering several takes.
 INSURANCE_PRECEDENCES = ("most_current", "least_current")
@@ -464,9 +456,9 @@ class ItemSteps:
     of its 790210 within half a cent, so ``"from_2024q2"`` gives 80 percent
     of 790210 plus 190904 on every file from 2023Q2.
 
-    The five property-code fields hold readings and assumptions with
-    alternatives: ``rent_free_vacation`` and ``rent_free_unowned`` class a
-    rent-free unit's records coded 42 and 43 (or ``CRMPROPI`` 99);
+    The five property-code fields hold assumptions, each with
+    one alternative: ``rent_free_vacation`` and ``rent_free_unowned`` class
+    a rent-free unit's records coded 42 and 43 (or ``CRMPROPI`` 99);
     ``insurance_precedence`` picks the property a policy covering several
     takes; ``unresolved_property`` says whether a record whose property
     reference names no property we can class leaves with other property;
@@ -490,7 +482,7 @@ class ItemSteps:
     other_property: bool = True
     renter_utilities: str = RENTER_UTILITIES
     food_at_home: str = "from_2024q2"
-    rent_free_vacation: str = "vacation"
+    rent_free_vacation: str = "current"
     rent_free_unowned: str = "current"
     insurance_precedence: str = "most_current"
     unresolved_property: str = "keep"
@@ -1141,7 +1133,6 @@ def home_class(
     expn_class: np.ndarray,
     cutenure: np.ndarray,
     steps: "ItemSteps" = None,
-    beside_own_home: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Each record's ``home_class`` code (:data:`HOME_CLASSES`).
 
@@ -1149,56 +1140,20 @@ def home_class(
     records coded for a property neither owned nor rented (utilities and
     repair and maintenance records alike) count as the current home, and
     ``rent_free_vacation`` whether records coded for a rented vacation
-    property do: never, always, or only in a unit-quarter without
-    utilities for its own home (``beside_own_home`` marks the others'
-    records; see :func:`own_home_reported`).
+    property do.
     """
     steps = ItemSteps() if steps is None else steps
     out = _HOME_OF[np.asarray(expn_class, dtype=np.int64)].copy()
     rent_free = np.asarray(cutenure) == 5
-    vacation_code = rent_free & (expn_class == _CLASS["rented_vacation"])
-    if steps.rent_free_vacation == "current":
-        out[vacation_code] = _HOME["current"]
-    elif steps.rent_free_vacation == "vacation_beside_own_home":
-        if beside_own_home is None:
-            raise ValueError(
-                "vacation_beside_own_home needs the unit-quarters that "
-                "report their own home's utilities"
-            )
-        out[vacation_code & ~beside_own_home] = _HOME["current"]
-    if steps.rent_free_unowned == "current":
-        out[rent_free & (expn_class == _CLASS["not_owned_or_rented"])] = _HOME[
-            "current"
-        ]
-    return out
-
-
-def own_home_reported(
-    records: pd.DataFrame, cutenure: np.ndarray
-) -> np.ndarray:
-    """Whether each rent-free unit's record shares its unit-quarter with a
-    utility record coded for the unit's own home: a property neither owned
-    nor rented (``WHATPROP`` 43) or the unit's current residence (40, "Rented
-    sample unit", or an owned home coded current). It reads the codes
-    alone, whatever :attr:`ItemSteps.rent_free_unowned` says."""
-    out = np.zeros(len(records), dtype=bool)
-    rent_free = np.asarray(cutenure) == 5
-    if not rent_free.any():
-        return out
-    part = records.loc[rent_free]
-    unit = pd.MultiIndex.from_arrays(
-        [
-            part[c].to_numpy(dtype=np.int64)
-            for c in ("ce_year", "ce_quarter", "NEWID")
-        ]
-    )
-    own = np.isin(
-        part["leaf"].astype(str).to_numpy(), UTILITY_LEAVES
-    ) & np.isin(
-        part["expn_class"].to_numpy(),
-        [_CLASS["not_owned_or_rented"], _CLASS["current"]],
-    )
-    out[rent_free] = unit.isin(unit[own])
+    current = [
+        _CLASS[name]
+        for name, rule in (
+            ("rented_vacation", steps.rent_free_vacation),
+            ("not_owned_or_rented", steps.rent_free_unowned),
+        )
+        if rule == "current"
+    ]
+    out[rent_free & np.isin(expn_class, current)] = _HOME["current"]
     return out
 
 
@@ -1220,11 +1175,6 @@ def tag_records(
         expn,
         tenure,
         steps,
-        (
-            own_home_reported(records, tenure)
-            if steps.rent_free_vacation == "vacation_beside_own_home"
-            else None
-        ),
     )
     # For codes 1-4 the shield sits on the current-residence switch, so
     # turning it off drops every use of the property codes; rent-free units

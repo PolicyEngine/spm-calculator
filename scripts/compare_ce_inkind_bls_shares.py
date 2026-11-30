@@ -228,13 +228,6 @@ MAIN_RUN = "fcsuti_item_level"
 _OTHER_RENTER_RULE = next(
     rule for rule in RENTER_UTILITY_RULES if rule != RENTER_UTILITIES
 )
-#: Rule for rent-free units' utilities coded as a rented vacation property
-#: -> the variant that applies it, when the main run doesn't.
-RENT_FREE_VACATION_VARIANTS = {
-    "vacation": "rent_free_vacation_code_dropped",
-    "current": "rent_free_vacation_code_kept",
-    "vacation_beside_own_home": "rent_free_vacation_code_beside_own_home",
-}
 #: The main run, deflated by BLS's FCSUti index, with one rule or sample
 #: choice changed: name -> (item-level rules, sample policy). A rule turned
 #: off lets its records fall to the next rule that matches.
@@ -286,14 +279,10 @@ LEAVE_ONE_OUT = {
         ),
         MAIN_SAMPLE,
     ),
-    **{
-        name: (
-            dataclasses.replace(MAIN_STEPS, rent_free_vacation=rule),
-            MAIN_SAMPLE,
-        )
-        for rule, name in RENT_FREE_VACATION_VARIANTS.items()
-        if rule != MAIN_STEPS.rent_free_vacation
-    },
+    "rent_free_vacation_code_dropped": (
+        dataclasses.replace(MAIN_STEPS, rent_free_vacation="vacation"),
+        MAIN_SAMPLE,
+    ),
     "rent_free_unowned_code_dropped": (
         dataclasses.replace(MAIN_STEPS, rent_free_unowned="other_property"),
         MAIN_SAMPLE,
@@ -390,7 +379,7 @@ LIMITATIONS = [
     "The archived replication excludes home internet, and the canonical forecast, nowcast and projections exclude it until the forecast is next rebuilt, which is a separate change",
     "We estimate imputation uncertainty from the implicate spread and sampling uncertainty in ce_replicate_uncertainty_2019_2025.json",
     "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), another rented unit, a property neither owned nor rented, land or a business property leave, apart from a rent-free unit's own-home codes in the next limitation; renter_utilities garner2021 exempts renters' utilities alone from these rules, so owners' utilities, and rent-free units' former-home and other-rental utilities, leave under either setting",
-    "We assume a rent-free unit's own home carries the code for a property neither owned nor rented, so its utilities at WHATPROP 43 and its repair and maintenance records at CRMPROPI 99 count as its current home (rent_free_unowned_code_dropped reports the alternative); the CE dictionary doesn't say which code a unit that neither owns nor rents gives its own home. Its records coded as a rented vacation property (WHATPROP 42) leave as vacation, following the code's label, as every unit's do; rent_free_vacation_code_kept keeps them all as the unit's own home, and rent_free_vacation_code_beside_own_home drops them only in a unit-quarter that also reports utilities coded for its own home (43 or the rented sample unit's 40)",
+    "We assume a rent-free unit's own home carries either of two codes, so its utilities at WHATPROP 43 (a property neither owned nor rented) and 42 (a rented vacation property) and its repair and maintenance records at CRMPROPI 99 count as its current home; counting 42 departs from that code's CE label, the CE dictionary doesn't say which code a unit that neither owns nor rents gives its own home, and some of its 42 records may be real vacation homes (rent_free_vacation_code_dropped and rent_free_unowned_code_dropped report the alternatives)",
     "A record whose property number names no owned property has no property class, and an insurance policy covering several properties takes the class of the most current one it names; both are our assumptions, and unresolved_property_dropped and insurance_least_current report the alternatives",
     "Shelter and utility records from CE sections we read no property code for take no property class; the UCC rules apply to them, and the receipt reports their records and dollars by leaf (shelter_and_utility_records_outside_expn_sections)",
     "The reproduction checks compare sums per unit, so they can't show a UCC our sets miss whose records net to zero in every unit",
@@ -461,7 +450,8 @@ def mtbi_record(checks: list[dict]) -> dict:
 def definition_check(
     window: pd.DataFrame, target: int, cpi: dict, mtbi_checks: list[dict]
 ) -> dict:
-    """Largest unit errors of BLS's written definitions against what they name.
+    """Largest unit errors of BLS's written food, shelter and utilities
+    definitions against what they name.
 
     With one price index for every component, each unit keeps its price
     factor under both definitions, so its shelter, utilities and food must
