@@ -1,5 +1,9 @@
 """An estimation sample built from the CE member file, with rent-free units.
 
+The module's names (``BlsSamplePolicy``, ``prepare_out_of_pocket_bls``) mark
+the runs it compares with BLS's thresholds; its defaults aren't BLS's sample,
+and the notes below say where they depart from published text.
+
 :func:`spm_calculator.ce_threshold.normalize_ce_sample` counts every member
 under 18 as a child (FMLI's ``PERSLT18``) and drops rent-free units
 (``CUTENURE`` 5) and student housing (6). This module builds the sample a
@@ -99,11 +103,12 @@ ITEM_FOOD_APPROXIMATIONS = {
     ),
 }
 #: Clothing notes, by ``ItemSteps.apparel``; the default needs none, since
-#: every run reads FMLI's apparel summary.
+#: every other run reads FMLI's apparel summary.
 ITEM_APPAREL_APPROXIMATIONS = {
     "groupings": (
-        "clothing adds the MTBI records of every code the CE's Interview "
-        "groupings list under apparel and services and FMLI's summary omits"
+        "clothing adds the MTBI records of every code FMLI's summary omits "
+        "that the CE's Interview groupings list under apparel and services, "
+        "with men's suits (360110), which the 2022-2024 groupings don't list"
     ),
     "ten_codes": (
         "clothing adds the MTBI records of the ten other-apparel codes "

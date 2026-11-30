@@ -187,7 +187,7 @@ def summarize(receipt: dict) -> dict:
                 for t in TENURES
             },
         }
-        if not record["bls_written_definitions"]:
+        if record.get("bls_written_definitions") is False:
             block["vacation_utilities_dollars"] = {
                 t: _range(
                     data[y]["with_in_kind"]["band_pieces"][t][
@@ -601,13 +601,13 @@ VARIANT_NAMES = {
     "food_fmli": "Food at home from 80% of UCC 790210 plus UCC 190904 on 2024Q2+ files, against FMLI's",
     "food_all_quarters": "FMLI food at home before 2023Q2, against 80% of UCC 790210 plus UCC 190904 in every quarter",
     "food_no_190904": "Food at home with UCC 190904 from 2023Q2, against 80% of UCC 790210 alone",
-    "rent_free_vacation_code_dropped": "Rent-free units' utilities coded as a rented vacation property kept as their own home's, against out",
+    "rent_free_vacation_code_dropped": "Rent-free units' utility-section records coded as a rented vacation property kept as their own home's, against out",
     "rent_free_unowned_code_dropped": "Rent-free units' records coded for a property neither owned nor rented kept as their own home's, against out",
     "insurance_least_current": "Insurance covering several properties at the most current one, against the least current",
     "unresolved_property_dropped": "Records whose property reference names no property kept, against out",
     "no_property_code_cross_tenure": "2024Q2+ housing items without a property code kept for every tenure, against the cross-tenure rule",
-    "apparel_groupings": "Clothing from FMLI's apparel summary, against that plus every code the CE's Interview groupings list and it leaves out",
-    "apparel_ten_codes": "Clothing from FMLI's apparel summary, against that plus the ten codes it drops at 2021Q2",
+    "apparel_groupings": "Clothing from FMLI's apparel summary, against that plus every code it leaves out that the CE's Interview groupings list, and men's suits (360110) from 2021Q2",
+    "apparel_ten_codes": "Clothing from FMLI's apparel summary, against that plus the ten other-apparel codes it leaves out from 2021Q2",
     "tenure5_renter": "Rent-free units with owners without mortgages, against renters",
     "tenure5_pooled_only": "Rent-free units with owners without mortgages, against the band alone",
     "tenure5_excluded": "Rent-free units included, against excluded",
@@ -623,8 +623,32 @@ STAGE_NAMES = {
 }
 
 
+#: The variants whose rule reaches no record in the files, so the table says
+#: so rather than print an effect.
+NO_RECORD_VARIANTS = ("no_property_code_cross_tenure",)
+
+
 def _by_tenure(effects: dict) -> str:
     return " / ".join(_signed(effects[t]) for t in TENURES)
+
+
+def _effect_cells(name: str, entry: dict, years: list[str]) -> list[str]:
+    """A leave-one-out row's cells.
+
+    Raises:
+        ValueError: If a :data:`NO_RECORD_VARIANTS` row moves a threshold.
+    """
+    effects = [entry["years"][y]["main_effect_percent"] for y in years]
+    if name not in NO_RECORD_VARIANTS:
+        return [_by_tenure(effect["with_in_kind"]) for effect in effects]
+    if any(
+        value != 0.0
+        for effect in effects
+        for stage in effect.values()
+        for value in stage.values()
+    ):
+        raise ValueError(f"{name} moves a threshold")
+    return ["moves no record"] * len(years)
 
 
 def _item_level_tables(receipt: dict) -> dict[str, str]:
@@ -642,14 +666,7 @@ def _item_level_tables(receipt: dict) -> dict[str, str]:
         [
             [
                 VARIANT_NAMES.get(name, name),
-                *(
-                    _by_tenure(
-                        item["leave_one_out"][name]["years"][y][
-                            "main_effect_percent"
-                        ]["with_in_kind"]
-                    )
-                    for y in years
-                ),
+                *_effect_cells(name, item["leave_one_out"][name], years),
             ]
             for name in item["leave_one_out_ranking"]
         ],

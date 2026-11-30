@@ -930,7 +930,11 @@ def removed_by_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def apply_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
-    """Restrict raw FMLI columns to the definitions in BLS's SPM papers.
+    """Restrict raw FMLI columns to the food, shelter and utilities
+    definitions in BLS's SPM papers and slides.
+
+    Clothing stays FMLI's apparel summary, which is narrower than Garner and
+    Munoz (2021), footnote 1.
 
     Garner and Munoz (2021,
     https://www.bls.gov/pir/spm/garner_spm_choices_03_15_21.pdf) restrict

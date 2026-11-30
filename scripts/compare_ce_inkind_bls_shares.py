@@ -23,7 +23,8 @@ composite CPI and with BLS's FCSUti index, and records:
   with rent-free units (``spm_calculator.ce_bls_sample``), with each
   deflator (``fcsuti_item_level``, the main run, and
   ``package_item_level``); the main run with each rule or sample choice
-  changed alone, re-ranked by effect; and one cumulative path from the
+  changed alone, listed by the size of its effect; and one cumulative path
+  from the
   broad run to the main run, each at three stages (out-of-pocket, with
   home internet, with in-kind benefits), in the order the receipt's
   ``item_level.cumulative.order`` lists.
@@ -196,8 +197,12 @@ RESIDUAL_SUMMARIES = {
     "shelter": ("RNTAPY", "OTHLOD", "MRTPRNO"),
     "food": ("FDMAP",),
     "utilities": ("UTILOWN", "UTILRNT"),
+    "clothing": (),
+    "telephone": (),
     "internet": (),
 }
+#: The components no food, shelter or utilities definition moves.
+UNMOVED_COMPONENTS = ("clothing", "telephone", "internet")
 #: The collection quarters the grocery check must cover.
 GROCERY_QUARTERS = ((2023, 2), (2023, 3), (2023, 4), (2024, 1))
 #: What each accounting key in the receipt means.
@@ -324,8 +329,9 @@ LEAVE_ONE_OUT = {
         dataclasses.replace(MAIN_SAMPLE, unit_rule="fmli"),
     ),
 }
-#: The published-definitions run and the apparel rules its clothing is
-#: also measured under, deflated by BLS's FCSUti index.
+#: The run under BLS's written food, shelter and utilities definitions, and
+#: the apparel rules its clothing, FMLI's apparel summary, is also measured
+#: under. BLS's FCSUti index deflates it.
 DEFINITION_RUN = "fcsuti_bls_definition"
 DEFINITION_APPAREL = {
     "apparel_groupings": "groupings",
@@ -378,18 +384,18 @@ LIMITATIONS = [
     "We count home internet as out-of-pocket spending in its own component, and no in-kind total, share or contribution includes it",
     "The archived replication excludes home internet, and the canonical forecast, nowcast and projections exclude it until the forecast is next rebuilt, which is a separate change",
     "We estimate imputation uncertainty from the implicate spread and sampling uncertainty in ce_replicate_uncertainty_2019_2025.json",
-    "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), another rented unit, a property neither owned nor rented, land or a business property leave, apart from a rent-free unit's own-home codes in the next limitation; renter_utilities garner2021 exempts renters' utilities alone from these rules, so owners' utilities, and rent-free units' former-home and other-rental utilities, leave under either setting",
-    "We assume a rent-free unit's own home carries either of two codes, so its utilities at WHATPROP 43 (a property neither owned nor rented) and 42 (a rented vacation property) and its repair and maintenance records at CRMPROPI 99 count as its current home; counting 42 departs from that code's CE label, the CE dictionary doesn't say which code a unit that neither owns nor rents gives its own home, and some of its 42 records may be real vacation homes (rent_free_vacation_code_dropped and rent_free_unowned_code_dropped report the alternatives)",
-    "A record whose property number names no owned property has no property class, and an insurance policy covering several properties takes the class of the most current one it names; both are our assumptions, and unresolved_property_dropped and insurance_least_current report the alternatives",
+    "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), a vacation home (OWNY 300, or WHATPROP 42 outside rent-free units), another rented unit, a property neither owned nor rented, land or a business property leave, apart from a rent-free unit's own-home codes in the next limitation; the main run counts renters' utilities for the current residence only, a departure from Garner and Munoz (2021, footnote 1), who count them for any property but a rented vacation home; renter_utilities_garner2021 reports that reading and exempts renters' utilities alone from these rules, so owners' utilities, and rent-free units' former-home and other-rental utilities, leave under either setting",
+    "We assume a rent-free unit's own home carries either of two codes, so its utility-section (UTC) records at WHATPROP 43 (a property neither owned nor rented) and 42 (a rented vacation property) and its repair and maintenance records at CRMPROPI 99 count as its current home; counting 42 departs from that code's CE label and, for utilities, from the CE's titles for the UCCs those records carry (rented vacation); in the 2014Q2-2025Q1 files, 710 of 3,528 rent-free unit-quarters report a utility coded 42, against 816 of owners' and renters' 237,938 (both denominators count unit-quarters with no utility record too); the CE dictionary doesn't say which code a unit that neither owns nor rents gives its own home, and some of its 42 records may be real vacation homes (rent_free_vacation_code_dropped and rent_free_unowned_code_dropped report the alternatives)",
+    "A record whose property code is blank, or whose property number names no owned property, has no property class and stays, and an insurance policy covering several properties takes the class of the most current one it names; both are our assumptions, and unresolved_property_dropped and insurance_least_current report the alternatives",
     "Shelter and utility records from CE sections we read no property code for take no property class; the UCC rules apply to them, and the receipt reports their records and dollars by leaf (shelter_and_utility_records_outside_expn_sections)",
-    "The reproduction checks compare sums per unit, so they can't show a UCC our sets miss whose records net to zero in every unit",
-    "Every run takes clothing from FMLI's apparel summary (APPAR), our assumption and a departure from Garner and Munoz (2021, footnote 1), who count all the goods and services the CE Division identifies as apparel; APPAR leaves out UCCs the CE's Interview groupings list under Apparel and services in every quarter: through 2021Q1, men's, boys' and women's shirts and sweaters (360420, 370125 and 380315), and from 2021Q2, when it sums 720110, 720210 and 720310 alone, ten other codes (420115, 430110, 430120, 440110, 440120, 440130, 440140, 440150, 440210 and 440900) and men's suits (360110, which the 2021 groupings list with no end quarter, the 2022-2024 files don't list and MTBI carries through 2025Q1); apparel_groupings adds all of these and apparel_ten_codes the ten alone, against the main run and, in definition_run_apparel, against fcsuti_bls_definition",
+    "The reproduction checks compare sums per unit, so they can't show a UCC our sets miss whose records net to zero in every unit, or one no FMLI summary sums",
+    "Every run but the two clothing alternatives takes clothing from FMLI's apparel summary (APPAR), our assumption and a departure from Garner and Munoz (2021, footnote 1), who count all the goods and services the CE Division identifies as apparel; APPAR leaves out UCCs the CE's Interview groupings list under Apparel and services in every quarter (2025Q1 read with the 2024 groupings, the latest the CE publishes): through 2021Q1, men's, boys' and women's shirts and sweaters (360420, 370125 and 380315), and from 2021Q2, when it sums 720110, 720210 and 720310 alone, ten other codes (420115, 430110, 430120, 440110, 440120, 440130, 440140, 440150, 440210 and 440900) and men's suits (360110, which the CE dictionary ends at 2021Q1, the 2021 groupings list with no end quarter and the 2022-2024 groupings don't list, while MTBI carries it through 2025Q1); apparel_groupings adds all of these and apparel_ten_codes the ten alone, against the main run and, in definition_run_apparel, against fcsuti_bls_definition",
     "No rule here applies slide 40's eight additional refinements; five of them (watches, jewelry, watch and jewelry repair, clothing rental and clothing storage) are among the codes APPAR's own formula leaves out from 2021Q2",
     "From 2023Q2 the Interview's dining-out question includes alcohol (UCC 790400), and the files carry no separate amount, so food away from home includes restaurant alcohol in 4 of the 20 quarters of the 2024 thresholds and 8 of the 2025 thresholds, while Garner and Munoz (2021, footnote 1) count no alcoholic beverages; no run can remove it",
     "We assume the estimation sample includes rent-free units (CUTENURE 5), with owners without mortgages for the tenure means, the group that holds them in Census's SPM tables ('Owner/no mortgage/rent free'); student housing (CUTENURE 6) stays out, as Schild (2023) documents, and the same passage also leaves rent-free units out, which we keep in, with the effect reported",
     "We assume member roles set the adult and child counts: reference persons, spouses and unmarried partners count as adults at any age, every other member under 18 counts as a child, and a member with no age counts as an adult",
-    "BLS's SPM methods page says the CE Interview has asked about food and nonfood groceries combined since April 2023 and, for its 2024 and 2025 thresholds, derives food at home as 80 percent of UCC 790210; it names neither UCC 190904 nor the files; in the 2023Q2-2024Q1 MTBI files every unit's UCC 790240 equals 80 percent of its 790210 within half a cent (grocery_allocation_check), so the main run's food at home is 80 percent of 790210 plus 190904 on every file from 2023Q2, as FMLI's own food at home is on the 2023Q2-2024Q1 files; adding 190904 in full and keeping FMLI's food at home on earlier files are our assumptions, with food_no_190904 and food_all_quarters reporting the alternatives",
-    "Items from the 2024Q2 housing section that carry no property code (UCCs 230143, 230144, 270906 and 270907) stay for every tenure (our assumption); the receipt reports their dollars, and no_property_code_cross_tenure applies the cross-tenure rule to them, which moves no record in the 2024Q2-2025Q1 files (owners alone carry 230143 and 270907, renters and rent-free units alone carry 230144 and 270906)",
+    "BLS's SPM methods page says the CE Interview has asked about food and nonfood groceries combined since April 2023 and, for its 2024 and 2025 thresholds, derives food at home as 80 percent of UCC 790210; it names neither UCC 190904 nor which quarters' files the rule covers; in the 2023Q2-2024Q1 MTBI files every unit's UCC 790240 equals 80 percent of its 790210 within half a cent (grocery_allocation_check), so the main run's food at home is 80 percent of 790210 plus 190904 on every file from 2023Q2, as FMLI's own food at home is on the 2023Q2-2024Q1 files; adding 190904 in full and keeping FMLI's food at home on earlier files are our assumptions, with food_no_190904 and food_all_quarters reporting the alternatives",
+    "The four UCCs new in the 2024Q2 housing section (230143, 230144, 270906 and 270907), which carry no property code, stay for every tenure (our assumption); the receipt reports their dollars, and no_property_code_cross_tenure applies the cross-tenure rule to them, which moves no record in the 2024Q2-2025Q1 files (owners alone carry 230143 and 270907, renters and rent-free units alone carry 230144, and renters alone 270906); that section's other shelter and utility records (UCCs 230114 and 230150) carry no property code either and follow the UCC and cross-tenure rules",
     "The rental-assistance imputation's paid rent includes rent for rented units other than the unit the CE interviewed (RNT SAMP_UN 2), which the item-level runs remove from shelter",
     "Leave-one-out effects let a rule's records fall to the next rule that matches, so each measures what that rule alone removes, and the effects need not add to the cumulative path's; turning current residence off drops every use of the property codes for codes 1-4, the current-home shield included, so that row measures the property-code rules as a whole",
 ]
@@ -455,8 +461,8 @@ def definition_check(
 
     With one price index for every component, each unit keeps its price
     factor under both definitions, so its shelter, utilities and food must
-    fall by exactly the amounts the definitions remove, and its home
-    internet must not move. ``mtbi_checks`` holds
+    fall by exactly the amounts the definitions remove, and its clothing,
+    telephone and home internet must not move. ``mtbi_checks`` holds
     :func:`~spm_calculator.ce_bls_shares.read_home_equity`'s check for each
     quarter in the window.
     """
@@ -503,11 +509,14 @@ def definition_check(
                 - expected_utilities
             ).max()
         ),
-        "internet": float(
-            np.abs(
-                (units_before["internet"] - units_after["internet"]).to_numpy()
-            ).max()
-        ),
+        **{
+            piece: float(
+                np.abs(
+                    (units_before[piece] - units_after[piece]).to_numpy()
+                ).max()
+            )
+            for piece in UNMOVED_COMPONENTS
+        },
     }
     if not all(np.isfinite(e) and e <= 1e-6 for e in errors.values()):
         raise RuntimeError(f"{target}: definitions miss by {errors}")
@@ -563,6 +572,17 @@ def item_load_record(checks: list[dict]) -> dict:
             "largest_unit_gap_dollars": max(
                 check["apparel"]["largest_unit_gap_dollars"]
                 for check in checks
+            ),
+            # The ten other-apparel codes against OTHAPL, which FMLI carries
+            # through 2021Q1.
+            "largest_other_apparel_gap_dollars": max(
+                (
+                    check["apparel"]["largest_other_apparel_gap_dollars"]
+                    for check in checks
+                    if check["apparel"]["largest_other_apparel_gap_dollars"]
+                    is not None
+                ),
+                default=None,
             ),
             "dollars_outside_summary": sum(
                 check["apparel"]["dollars_outside_summary"] for check in checks
@@ -622,7 +642,8 @@ def item_definition_check(
     factor and scale, and its shelter, utilities and food must fall by
     exactly the dollars its tagged records hold, summed here from the
     records themselves (food also moves by the food-at-home rule), with
-    home internet unchanged. Home-equity records alone must give each
+    clothing, telephone and home internet unchanged. Home-equity records
+    alone must give each
     unit's MTBI home-equity amounts.
     """
     off_steps = ItemSteps.all_off()
@@ -659,7 +680,7 @@ def item_definition_check(
             removed["food"] - after["item_food_at_home_change"].to_numpy()
         )
         * factor,
-        "internet": np.zeros(len(after)),
+        **{piece: np.zeros(len(after)) for piece in UNMOVED_COMPONENTS},
     }
     for piece, values in removed.items():
         reported = after[f"item_removed_from_{piece}"].to_numpy(dtype=float)
@@ -909,8 +930,9 @@ def written_stage_check(
 
     ``stage`` and ``written`` are the two runs' expenditures, both on the
     package's sample with BLS's FCSUti index, so each unit keeps its price
-    factor and scale. Each unit's shelter, food and home internet must
-    match, and its utilities must differ by its records for
+    factor and scale. Each unit's shelter, food, clothing, telephone and
+    home internet must match, and its utilities must differ by its records
+    for
     :data:`VACATION_FUELS`: UCC 250913 for owners (``CUTENURE`` 1-3) and
     250914 for every unit. Each component may also differ by the unit's own
     reproduction residuals over its :data:`RESIDUAL_SUMMARIES`, read from
@@ -940,7 +962,7 @@ def written_stage_check(
     expected = {
         "shelter": np.zeros(len(stage)),
         "food": np.zeros(len(stage)),
-        "internet": np.zeros(len(stage)),
+        **{piece: np.zeros(len(stage)) for piece in UNMOVED_COMPONENTS},
         "utilities": (np.where(owner, owned, 0.0) + rented) * factor,
     }
     ours, theirs = unit_components(stage), unit_components(written)
@@ -1776,7 +1798,6 @@ def main() -> None:
         entry = item_runs[run]
         runs[run] = {
             "deflator": deflator,
-            "bls_written_definitions": True,
             "item_level": True,
             "item_steps": steps.to_dict(),
             "sample_policy": policy.to_dict(),

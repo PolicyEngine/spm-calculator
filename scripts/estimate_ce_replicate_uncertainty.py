@@ -45,6 +45,7 @@ import math
 import platform
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,6 +54,10 @@ import numpy as np
 import pandas as pd
 import scipy
 from scipy import stats
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from scripts.compare_ce_inkind_bls_shares import ALL_OFF_TOLERANCE, ITEM_RUNS
 from scripts.replicate_ce_inkind import IN_KIND_COLUMNS, KEEP
@@ -113,7 +118,6 @@ from spm_calculator.published_thresholds import (
     get_standard_errors,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
 CURRENT = ROOT / "spm_calculator/data/current"
 RECEIPT = CURRENT / "ce_replicate_uncertainty_2019_2025.json"
 REPLICATION_RECEIPT = CURRENT / "ce_inkind_replication_2019_2025.json"

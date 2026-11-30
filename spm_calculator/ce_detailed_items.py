@@ -12,9 +12,10 @@ Each quarter's records must first reproduce every FMLI summary they sum, to
 :data:`REPRODUCTION_TOLERANCE` dollars per unit, with the UCC sets below.
 Those sums can't show a UCC the sets miss whose records net to zero in every
 unit, or one no FMLI summary sums.
-The sets follow the CE PUMD dictionary's formulas
-(https://www.bls.gov/cex/pumd/ce-pumd-interview-diary-dictionary.xlsx) as
-the 2014Q2-2025Q1 files implement them; three vintages differ:
+The sets start from the CE PUMD dictionary's formulas
+(https://www.bls.gov/cex/pumd/ce-pumd-interview-diary-dictionary.xlsx) and
+follow what the 2014Q2-2025Q1 files show. Three vintages differ; the
+dictionary doesn't date the 2023Q2 and 2024Q2 changes:
 
 - from 2023Q2, food away from home adds UCCs 190905 and 790400 and drops
   190901, 790410 and 790430, and other lodging drops 220212, 240313 and
@@ -63,8 +64,9 @@ For rent-free units (``CUTENURE`` 5) the shield applies whatever
 of two codes: a property neither owned nor rented (utilities at ``WHATPROP``
 43 and repair and maintenance records at ``CRMPROPI`` 99) or a rented
 vacation property (``WHATPROP`` 42). Records at both count as the current
-home. Counting 42 departs from that code's CE label. Each has a switch
-(``rent_free_unowned``, ``rent_free_vacation``).
+home. Counting 42 departs from that code's CE label and, for utilities,
+from the CE's titles for the UCCs those records carry (rented vacation).
+Each has a switch (``rent_free_unowned``, ``rent_free_vacation``).
 
 Turning a rule off lets its records fall to the next rule that matches, so
 a leave-one-out effect measures what that rule alone removes. Since
@@ -110,9 +112,10 @@ FOOD_AT_HOME_RULES = (
     "all_quarters",
     "grocery_only_from_2023q2",
 )
-#: The first collection quarter of the CE's combined grocery question
-#: (April 2023), from which BLS's SPM methods page derives food at home as
-#: 80 percent of UCC 790210.
+#: The first collection quarter of the CE's combined grocery question, which
+#: BLS's SPM methods page dates to April 2023. For its 2024 and 2025
+#: thresholds the page derives food at home as 80 percent of UCC 790210 and
+#: names no file quarter; starting the rule here is our assumption.
 GROCERY_QUESTION_START = (2023, 2)
 
 #: First and last collection quarters whose UCC sets reproduce FMLI.
@@ -146,9 +149,10 @@ INSURANCE_PRECEDENCES = ("most_current", "least_current")
 UNRESOLVED_PROPERTY_RULES = ("keep", "drop")
 #: Whether the cross-tenure rule reaches :data:`NO_PROPERTY_CODE_UCCS`.
 NO_PROPERTY_CODE_RULES = ("keep", "cross_tenure")
-#: Clothing: FMLI's apparel summary, that plus every code the CE's Interview
-#: groupings list under apparel and it leaves out, or that plus the ten
-#: codes the summary drops at :data:`APPAREL_BREAK`.
+#: Clothing: FMLI's apparel summary; that plus every code it leaves out that
+#: the CE's Interview groupings list under apparel, men's suits included
+#: (:func:`apparel_uccs`); or that plus the ten other-apparel codes it leaves
+#: out from :data:`APPAREL_BREAK`.
 APPAREL_RULES = ("fmli", "groupings", "ten_codes")
 
 # --- UCC sets -------------------------------------------------------------
@@ -156,8 +160,10 @@ APPAREL_RULES = ("fmli", "groupings", "ten_codes")
 PAY_UCCS = (800700, 800710)
 OTHER_LODGING_UCCS = (210210, 210310)
 HOME_EQUITY_ALL = tuple(u for pair in HOME_EQUITY_UCCS.values() for u in pair)
-#: Items from the 2024Q2 HSV section, which carries no property code; every
-#: tenure keeps them (our assumption) and the receipts report them.
+#: The UCCs new in the 2024Q2 HSV section, which carries no property code;
+#: every tenure keeps them (our assumption) and the receipts report them.
+#: HSV's other shelter and utility UCCs, 230114 and 230150, follow the UCC
+#: and cross-tenure rules.
 NO_PROPERTY_CODE_UCCS = (230143, 230144, 270906, 270907)
 TELEPHONE_UCCS = (270102, 270104, 270106)
 #: Utility UCCs by the property type their last digit codes, with the two
@@ -450,8 +456,9 @@ class ItemSteps:
     The defaults are the main run's. ``food_at_home`` sets food at home to
     80 percent of UCC 790210 plus UCC 190904 on 2024Q2+ files
     (``"from_2024q2"``), on every file (``"all_quarters"``), to 80 percent
-    of UCC 790210 alone on files from 2023Q2 (``"grocery_only_from_2023q2"``,
-    the methods page's wording), or leaves FMLI's summaries (``"fmli"``).
+    of UCC 790210 alone, the amount BLS's methods page names, on files from
+    2023Q2, our start quarter (``"grocery_only_from_2023q2"``), or leaves
+    FMLI's summaries (``"fmli"``).
     In the 2023Q2-2024Q1 MTBI files each unit's UCC 790240 equals 80 percent
     of its 790210 within half a cent, so ``"from_2024q2"`` gives 80 percent
     of 790210 plus 190904 on every file from 2023Q2.
@@ -466,9 +473,11 @@ class ItemSteps:
     :data:`NO_PROPERTY_CODE_UCCS`.
 
     ``apparel`` sets clothing: FMLI's apparel summary (``"fmli"``, our
-    assumption), that plus every code the CE's Interview groupings list
-    under apparel and it leaves out (``"groupings"``, see
-    :func:`apparel_uccs`), or that plus the ten codes it drops at 2021Q2
+    assumption and a departure from Garner and Munoz (2021), footnote 1);
+    that plus every code it leaves out that the CE's Interview groupings
+    list under apparel (``"groupings"``, see :func:`apparel_uccs` for men's
+    suits, 360110, which the 2022-2024 groupings don't list); or that plus
+    the ten other-apparel codes it leaves out from 2021Q2
     (``"ten_codes"``).
     """
 
@@ -530,9 +539,10 @@ class ItemSteps:
 
     @classmethod
     def written_definition(cls) -> "ItemSteps":
-        """Garner and Munoz's (2021) written definitions alone: pay, other
-        lodging and vacation homes out, renters keeping every utility but
-        rented vacation homes'."""
+        """Garner and Munoz's (2021) written food, shelter and utilities
+        definitions alone: pay, other lodging and vacation homes out,
+        renters keeping every utility but rented vacation homes'. Clothing
+        stays FMLI's apparel summary, narrower than their footnote 1."""
         return cls(
             home_equity=False,
             cross_tenure=False,
@@ -814,7 +824,9 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             :data:`COVERAGE`, a repeated ``NEWID``, a record for a unit not
             in ``fmli``, a nonfinite cost, a summary the records miss, an
             unlinked record in an EXPN section, an EXPN code outside the
-            dictionary, a shelter or utility record from a section outside
+            dictionary (property numbers above its 06 aside, see
+            :func:`expn_classes`), a shelter or utility record from a
+            section outside
             :data:`EXPN_SECTIONS` and :data:`OTHER_SECTIONS`, an apparel
             record or summary :func:`_apparel_records` refuses, or, on a
             vintage B file, a unit whose UCC 790240 misses 80 percent of
@@ -1026,7 +1038,9 @@ def _apparel_records(
     :func:`apparel_uccs` splits the quarter's listed codes into those the
     summary sums and those it leaves out. The first must reproduce the
     summary for every unit within :data:`REPRODUCTION_TOLERANCE`, so adding
-    the second counts no dollar twice.
+    the second counts no dollar twice. Before :data:`APPAREL_BREAK` the ten
+    other-apparel codes must also reproduce FMLI's ``OTHAPL`` on their own;
+    later files carry no ``OTHAPL``.
 
     Raises:
         ValueError: On a missing summary, a nonfinite cost, a unit not in
@@ -1050,25 +1064,35 @@ def _apparel_records(
     position = units.get_indexer(rows["NEWID"].to_numpy(dtype=np.int64))
     if (position < 0).any():
         raise ValueError(f"{member}: apparel records name unknown units")
-    pq, cq = pair("APPAR")
-    if pq not in fmli or cq not in fmli:
-        raise ValueError(f"{member} lacks {pq}/{cq}")
-    summary = (
-        pd.to_numeric(fmli[pq], errors="coerce").fillna(0.0)
-        + pd.to_numeric(fmli[cq], errors="coerce").fillna(0.0)
-    ).to_numpy(dtype=float)
-    use = np.isin(ucc, summed)
-    gap = np.abs(
-        np.bincount(position[use], weights=cost[use], minlength=len(units))
-        - summary
-    )
-    over = int((gap > REPRODUCTION_TOLERANCE).sum())
-    if over:
-        raise ValueError(
-            f"{member}: MTBI apparel records miss FMLI's summary for {over} "
-            f"units beyond {REPRODUCTION_TOLERANCE} dollars"
+
+    def largest_gap(name: str, codes: tuple) -> float:
+        pq, cq = pair(name)
+        if pq not in fmli or cq not in fmli:
+            raise ValueError(f"{member} lacks {pq}/{cq}")
+        summary = (
+            pd.to_numeric(fmli[pq], errors="coerce").fillna(0.0)
+            + pd.to_numeric(fmli[cq], errors="coerce").fillna(0.0)
+        ).to_numpy(dtype=float)
+        use = np.isin(ucc, codes)
+        gap = np.abs(
+            np.bincount(position[use], weights=cost[use], minlength=len(units))
+            - summary
         )
-    out = ~use
+        over = int((gap > REPRODUCTION_TOLERANCE).sum())
+        if over:
+            raise ValueError(
+                f"{member}: MTBI apparel records miss FMLI's {name} for "
+                f"{over} units beyond {REPRODUCTION_TOLERANCE} dollars"
+            )
+        return float(gap.max(initial=0.0))
+
+    gap = largest_gap("APPAR", summed)
+    other_gap = (
+        None
+        if (int(year), int(quarter)) >= APPAREL_BREAK
+        else largest_gap("OTHAPL", APPAREL_TEN_UCCS)
+    )
+    out = ~np.isin(ucc, summed)
     records = pd.DataFrame(
         {
             "ce_year": np.int16(year),
@@ -1084,7 +1108,8 @@ def _apparel_records(
         }
     )
     return records, {
-        "largest_unit_gap_dollars": float(gap.max(initial=0.0)),
+        "largest_unit_gap_dollars": gap,
+        "largest_other_apparel_gap_dollars": other_gap,
         "records_outside_summary": {
             str(code): int((ucc[out] == code).sum()) for code in omitted
         },
@@ -1178,7 +1203,7 @@ def tag_records(
     )
     # For codes 1-4 the shield sits on the current-residence switch, so
     # turning it off drops every use of the property codes; rent-free units
-    # keep theirs, which follow the code-5 sample switch.
+    # keep theirs, which follow the two rent-free switches.
     shield = (home == _HOME["current"]) & (steps.current_residence | rent_free)
     no_code = np.isin(ucc, NO_PROPERTY_CODE_UCCS) & (
         steps.no_property_code == "keep"

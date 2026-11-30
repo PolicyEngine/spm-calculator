@@ -662,7 +662,7 @@ def test_growth_with_no_imputed_amounts_has_no_band_fixed_effect():
 
 
 # ---------------------------------------------------------------------------
-# Invariant 7: BLS's written definitions
+# Invariant 7: BLS's written food, shelter and utilities definitions
 # ---------------------------------------------------------------------------
 
 
@@ -1177,7 +1177,9 @@ def test_committed_receipt_comes_from_this_code():
     for name, digest in receipt["code_sha256"].items():
         assert sha256(ROOT / name) == digest, name
     for source in receipt["inputs"].values():
-        assert sha256(ROOT / source["path"]) == source["sha256"]
+        # The CE bundles live outside the repository.
+        if "path" in source:
+            assert sha256(ROOT / source["path"]) == source["sha256"]
     assert receipt["inputs"]["internet_cpi"]["series_id"] == "CUUR0000SEEE03"
     for text in (
         "We take home internet from CE UCC 690114 alone and price it with "

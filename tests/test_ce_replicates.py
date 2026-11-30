@@ -15,8 +15,8 @@ Invariants, stated in the module docstring:
 5. Results are deterministic.
 
 Differential tests hold the replicate path to the public stage functions,
-with the replication's definitions and with BLS's written ones, and the
-statistics to independent reference implementations. Receipt tests
+with the replication's definitions and with BLS's written food, shelter and
+utilities ones, and the statistics to independent reference implementations. Receipt tests
 recompute every standard error from the replicates the receipt stores, for
 the runs with either definition and for the two item-level runs.
 """
@@ -81,8 +81,8 @@ RECEIPT = CURRENT / "ce_replicate_uncertainty_2019_2025.json"
 REPLICATION_RECEIPT = CURRENT / "ce_inkind_replication_2019_2025.json"
 COMPONENTS_RECEIPT = CURRENT / "ce_inkind_bls_components_2019_2025.json"
 YEARS = tuple(str(year) for year in range(2019, 2026))
-#: The runs with the replication's definitions, then with BLS's written
-#: ones, which the replication receipt does not hold.
+#: The runs with the replication's definitions, then with BLS's written food,
+#: shelter and utilities ones, which the replication receipt does not hold.
 BROAD_RUNS = ("package", "fcsuti")
 DEFINITION_RUNS = ("package_bls_definition", "fcsuti_bls_definition")
 RUNS = BROAD_RUNS + DEFINITION_RUNS
@@ -473,8 +473,8 @@ def test_replicates_match_the_public_stage_functions(seed):
 @PIPELINE
 @given(seed=st.integers(0, 10_000))
 def test_replicates_of_the_written_definitions_match_the_public_run(seed):
-    """A window restricted to BLS's written definitions, home equity
-    included, runs through the replicates as the comparison script runs it
+    """A window restricted to BLS's written food, shelter and utilities
+    definitions, home equity included, runs through the replicates as the comparison script runs it
     through the public stage functions."""
     frame = apply_bls_paper_definition(definition_frame(seed, n=120))
     tables = in_kind_tables(frame, seed)

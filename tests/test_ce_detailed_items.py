@@ -10,6 +10,7 @@ import dataclasses
 import json
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -39,7 +40,7 @@ from spm_calculator.ce_detailed_items import (
     pair,
     tag_records,
 )
-from spm_calculator.ce_threshold import _sum_pair
+from spm_calculator.ce_threshold import _food_expenditure, _sum_pair
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPONENTS_RECEIPT = (
@@ -202,7 +203,7 @@ SUMMARIES = (
     "FOOD", "FDHOME", "FDAWAY", "FDXMAP", "FDMAP", "SHELT", "OWNDWE",
     "MRTINT", "PROPTX", "MRPINS", "RENDWE", "RNTXRP", "RNTAPY", "OTHLOD",
     "EMRTPNO", "MRTPRNO", "UTIL", "NTLGAS", "ELCTRC", "ALLFUL", "FULOIL",
-    "OTHFLS", "TELEPH", "WATRPS", "UTILOWN", "UTILRNT", "APPAR",
+    "OTHFLS", "TELEPH", "WATRPS", "UTILOWN", "UTILRNT", "APPAR", "OTHAPL",
 )  # fmt: skip
 
 
@@ -1240,11 +1241,18 @@ def apparel_mtbi(rows) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["NEWID", "UCC", "COST"])
 
 
-def apparel_fmli(*totals) -> pd.DataFrame:
+def apparel_fmli(*totals, other=None) -> pd.DataFrame:
+    """FMLI's apparel summary, with ``OTHAPL`` where ``other`` gives it, as
+    the files carry it through 2021Q1."""
+    columns = {"APPAR": totals} | ({} if other is None else {"OTHAPL": other})
     return pd.DataFrame(
         {
-            "APPARPQ": [t / 4 for t in totals],
-            "APPARCQ": [t - t / 4 for t in totals],
+            column: values
+            for name, total in columns.items()
+            for column, values in (
+                (f"{name}PQ", [t / 4 for t in total]),
+                (f"{name}CQ", [t - t / 4 for t in total]),
+            )
         }
     )
 
@@ -1260,6 +1268,8 @@ EARLY = [
     (2, 380210, 60.0),
     (3, 430130, 99.0),
 ]
+#: Each unit's dollars of the ten in :data:`EARLY`, by collection quarter.
+OTHER = {(2021, 1): (15.0, 0.0, 0.0)}
 #: From the break the ten and men's suits sit outside it.
 LATE = [
     (1, 720110, 200.0),
@@ -1280,9 +1290,18 @@ LATE = [
 )
 def test_apparel_loader_splits_the_summary(rows, quarter, totals, outside):
     records, check = items._apparel_records(
-        apparel_mtbi(rows), NEWIDS, apparel_fmli(*totals), "fmli", *quarter
+        apparel_mtbi(rows),
+        NEWIDS,
+        apparel_fmli(*totals, other=OTHER.get(quarter)),
+        "fmli",
+        *quarter,
     )
     assert check["largest_unit_gap_dollars"] <= 1e-9
+    other_gap = check["largest_other_apparel_gap_dollars"]
+    if quarter < items.APPAREL_BREAK:
+        assert other_gap <= 1e-9
+    else:
+        assert other_gap is None
     assert set(records["leaf"].astype(str)) == {APPAREL_LEAF}
     assert (records["expn_class"] == CLASS["none"]).all()
     assert records.groupby("NEWID")["amount"].sum().to_dict() == outside
@@ -1323,7 +1342,11 @@ def test_apparel_loader_accepts_a_quarter_with_nothing_outside():
 def test_apparel_loader_stops(rows, quarter, totals, match):
     with pytest.raises(ValueError, match=match):
         items._apparel_records(
-            apparel_mtbi(rows), NEWIDS, apparel_fmli(*totals), "fmli", *quarter
+            apparel_mtbi(rows),
+            NEWIDS,
+            apparel_fmli(*totals, other=OTHER.get(quarter)),
+            "fmli",
+            *quarter,
         )
 
 
@@ -1334,11 +1357,28 @@ def test_apparel_loader_needs_the_summary():
         )
 
 
-def apparel_synthetic(seed: int):
+def test_before_the_break_the_ten_reproduce_other_apparel():
+    """The ten are FMLI's OTHAPL on their own: a unit whose APPAR holds but
+    whose OTHAPL misses them, or a file without OTHAPL, stops the loader."""
+
+    def load(fmli):
+        return items._apparel_records(
+            apparel_mtbi(EARLY), NEWIDS, fmli, "fmli", 2021, 1
+        )
+
+    totals = (115.0, 60.0, 0.0)
+    load(apparel_fmli(*totals, other=(15.0, 0.0, 0.0)))
+    with pytest.raises(ValueError, match="FMLI's OTHAPL for 1 units"):
+        load(apparel_fmli(*totals, other=(15.01, 0.0, 0.0)))
+    with pytest.raises(ValueError, match="lacks OTHAPLPQ"):
+        load(apparel_fmli(*totals))
+
+
+def apparel_synthetic(seed: int, tenures=(1, 2, 3, 4, 5)):
     """:func:`synthetic` units in quarters on both sides of the break, with
     clothing summaries and the records outside them."""
     quarters = ((2019, 3), (2021, 1), (2021, 2), (2024, 3))
-    frame, records = synthetic(seed, quarters=quarters)
+    frame, records = synthetic(seed, tenures=tenures, quarters=quarters)
     rng = np.random.default_rng([seed, 1])
     total = np.round(rng.uniform(0, 400, len(frame)), 2)
     frame["APPARPQ"], frame["APPARCQ"] = total / 4, total - total / 4
@@ -1496,6 +1536,121 @@ def test_the_apparel_gate_stops_on_a_dollar_it_does_not_expect(
         compare.apparel_rule_check(runs, records, 2024)
 
 
+def fixed_price(monkeypatch, compare):
+    """Every run's units at one price factor and scale, with the components
+    read from the columns as ``unit_components`` reads them."""
+
+    def prepared(frame):
+        return frame.assign(
+            inflation_factor=1.25, equiv_scale=compare.REFERENCE_RAW_SCALE
+        )
+
+    def components(run):
+        dollars_of = {
+            "clothing": kept(run, "APPAR"),
+            "food": _food_expenditure(run).to_numpy(dtype=float),
+            "shelter": sum(
+                kept(run, name) for name in ("SHELT", "EMRTPNO", "MRTPRNO")
+            ),
+            "utilities": kept(run, "UTIL") - kept(run, "TELEPH"),
+            "telephone": kept(run, "TELEPH"),
+            "internet": np.zeros(len(run)),
+        }
+        return pd.DataFrame({k: v * 5.0 for k, v in dollars_of.items()})
+
+    monkeypatch.setattr(compare, "unit_components", components)
+    return prepared
+
+
+def moved(run, columns):
+    """``run`` with a dollar more in one unit's ``columns``."""
+    out = run.copy()
+    for column in columns:
+        out.loc[3, column] = 1.0 + np.nan_to_num(out.loc[3, column])
+    return out
+
+
+#: A dollar of clothing, and one of telephone with utilities held.
+UNEXPECTED = {
+    "clothing": ("APPARCQ",),
+    "telephone": ("TELEPHCQ", "UTILCQ"),
+}
+
+
+@pytest.mark.parametrize("piece", ["none", *UNEXPECTED])
+def test_the_item_gate_covers_clothing_and_telephone(monkeypatch, piece):
+    from scripts import compare_ce_inkind_bls_shares as compare
+
+    frame, records, _ = apparel_synthetic(5)
+    prepared = fixed_price(monkeypatch, compare)
+
+    def run(built, target, cpi, steps, policy):
+        out = prepared(built)
+        if steps == compare.MAIN_STEPS:
+            out = moved(out, UNEXPECTED.get(piece, ()))
+        return SimpleNamespace(expenditures=out)
+
+    monkeypatch.setattr(compare, "with_home_internet_bls", run)
+    monkeypatch.setattr(compare, "sample_item_totals", lambda run: {})
+    if piece == "none":
+        check = compare.item_definition_check(frame, records, 2024, {})
+        errors = check["largest_unit_error_dollars"]
+        assert set(errors) >= {"clothing", "telephone", "internet"}
+        return
+    with pytest.raises(RuntimeError, match="item-level rules miss"):
+        compare.item_definition_check(frame, records, 2024, {})
+
+
+@pytest.mark.parametrize("piece", ["none", *UNEXPECTED])
+def test_the_fmli_gate_covers_clothing_and_telephone(monkeypatch, piece):
+    from scripts import compare_ce_inkind_bls_shares as compare
+
+    frame, _, _ = apparel_synthetic(5)
+    prepared = fixed_price(monkeypatch, compare)
+
+    def run(window, target, cpi):
+        out = prepared(window)
+        if window is not frame:
+            out = moved(out, UNEXPECTED.get(piece, ()))
+        return SimpleNamespace(expenditures=out)
+
+    monkeypatch.setattr(compare, "with_home_internet", run)
+    monkeypatch.setattr(compare, "mtbi_record", lambda checks: {})
+    if piece == "none":
+        check = compare.definition_check(frame, 2024, {}, [])
+        errors = check["largest_unit_error_dollars"]
+        assert set(errors) >= {"clothing", "telephone", "internet"}
+        return
+    with pytest.raises(RuntimeError, match="definitions miss"):
+        compare.definition_check(frame, 2024, {}, [])
+
+
+@pytest.mark.parametrize("piece", ["none", *UNEXPECTED])
+def test_the_written_gate_covers_clothing_and_telephone(monkeypatch, piece):
+    from scripts import compare_ce_inkind_bls_shares as compare
+
+    # Rent-free units keep the property codes' shield under any rules.
+    frame, records, _ = apparel_synthetic(5, tenures=(1, 2, 3, 4))
+    prepared = fixed_price(monkeypatch, compare)
+    steps = dataclasses.replace(
+        ItemSteps.written_definition(), home_equity=True
+    )
+    stage = moved(
+        prepared(build_detailed_items(frame, records, steps)),
+        UNEXPECTED.get(piece, ()),
+    )
+    written = prepared(apply_bls_paper_definition(frame))
+    if piece == "none":
+        check = compare.written_stage_check(
+            stage, written, frame, records, 2024
+        )
+        errors = check["largest_unit_error_dollars"]
+        assert set(errors) >= {"clothing", "telephone", "internet"}
+        return
+    with pytest.raises(RuntimeError, match="differs from"):
+        compare.written_stage_check(stage, written, frame, records, 2024)
+
+
 @settings(max_examples=40, deadline=None)
 @given(st.integers(0, 2**32 - 1), steps_strategy())
 def test_the_definition_gate_sums_the_removed_records(seed, steps):
@@ -1620,6 +1775,9 @@ def test_components_receipt_holds_the_item_level_runs():
     for run, (deflator, steps, policy) in ITEM_RUNS.items():
         record = receipt["runs"][run]
         assert record["deflator"] == deflator and record["item_level"]
+        # The rules depart from BLS's written definitions, so no item-level
+        # run carries the FMLI runs' flag.
+        assert "bls_written_definitions" not in record
         assert record["item_steps"] == steps.to_dict()
         assert record["sample_policy"] == policy.to_dict()
     item = receipt["item_level"]
@@ -1649,6 +1807,14 @@ def test_components_receipt_holds_the_item_level_runs():
     main = receipt["runs"][MAIN_RUN]["years"]
     for year, check in item["definition_check"].items():
         assert max(check["largest_unit_error_dollars"].values()) <= 1e-6
+        assert set(check["largest_unit_error_dollars"]) == {
+            "food",
+            "clothing",
+            "shelter",
+            "utilities",
+            "telephone",
+            "internet",
+        }
         assert check["mtbi_items"]["largest_unit_gap_dollars"] <= 0.005
         mtbi = check["mtbi_items"]
         assert set(mtbi["linked_records"]) <= set(items.EXPN_SECTIONS)
@@ -1765,6 +1931,29 @@ def test_components_receipt_holds_the_apparel_alternatives():
                     year
                 ]["main_effect_percent"][stage]
                 assert set(effect.values()) == {0.0}
+
+
+def test_a_row_whose_rule_reaches_no_record_says_so():
+    from scripts.render_ce_inkind_bls_tables import (
+        NO_RECORD_VARIANTS,
+        _effect_cells,
+    )
+    from spm_calculator.ce_bls_shares import TENURES
+
+    def entry(value):
+        effect = {
+            stage: {t: value for t in TENURES}
+            for stage in ("without_in_kind", "with_in_kind")
+        }
+        return {"years": {"2024": {"main_effect_percent": effect}}}
+
+    (name,) = NO_RECORD_VARIANTS
+    assert _effect_cells(name, entry(0.0), ["2024"]) == ["moves no record"]
+    with pytest.raises(ValueError, match="moves a threshold"):
+        _effect_cells(name, entry(1e-12), ["2024"])
+    assert _effect_cells("pay_kept", entry(0.0), ["2024"]) != [
+        "moves no record"
+    ]
 
 
 def test_docs_page_has_no_receipt_placeholders():
