@@ -5,10 +5,11 @@ with and without the in-kind stage, under each of the CE's 44 replicate
 weights, for every target year
 from 2019 to 2025, with the package's composite CPI and with BLS's
 published FCSUti index (``spm_calculator.ce_replicates``), each with the
-replication's own definitions and with BLS's written food, shelter and
-utilities definitions
-(``spm_calculator.ce_bls_shares.apply_bls_paper_definition``; clothing stays
-FMLI's apparel summary, narrower than Garner and Munoz (2021), footnote 1),
+replication's own definitions and with the summary-level definition runs
+(``package_bls_definition`` and ``fcsuti_bls_definition``, via
+``spm_calculator.ce_bls_shares.apply_bls_paper_definition``, which depart from
+Garner and Munoz (2021, footnote 1) on clothing, restaurant alcohol from
+2023Q2, and non-primary-residence items kept in FMLI's summaries),
 and, for
 the two item-level runs (``fcsuti_item_level`` and ``package_item_level``),
 with food, shelter and utilities rebuilt from MTBI records on the

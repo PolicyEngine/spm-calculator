@@ -61,8 +61,8 @@
   },
   "classification": "current_retrospective_research",
   "code_sha256": {
-    "scripts/compare_ce_inkind_bls_shares.py": "e440eef4c67c68345b21dcbac2fd8a6d9df2a33414140cfd8fa1751ab60f9922",
-    "scripts/estimate_ce_replicate_uncertainty.py": "9d084ff3ba07a7284b0c8209ca2b6d9f83fd202b34f277239a33f08c0125a79c",
+    "scripts/compare_ce_inkind_bls_shares.py": "244957ee12f45b3dd28d9f0885c11e88be392c5a9a090d7370c6d8ac17d1a22b",
+    "scripts/estimate_ce_replicate_uncertainty.py": "295609d7b1490893e10c4c8e66c5fb15bc653f9d5ff73e0a033a7cfcb63400ab",
     "scripts/replicate_ce_inkind.py": "a8b3e16d767f1d688d361979dda206b43be0bdda721925ae0738792bef93d8ed",
     "spm_calculator/ce_bls_shares.py": "55066615aac62a0f8b85ad819ed458969a63b79c5698c209a9c2d45f2640586e",
     "spm_calculator/ce_decomposition.py": "39be6fc2ceef0764cbf1133a1f4ea39c67a4de6a4e781357f717a7a82d0e00c0",
@@ -81,7 +81,7 @@
   "complete": true,
   "generated_by": "scripts/estimate_ce_replicate_uncertainty.py",
   "generated_on": "2026-12-03",
-  "git_head": "e80356d28f0d91ef9580da551a60416ae2d54d8e",
+  "git_head": "277b5b5796d16b2b498b2b526c65e18e00a7da31",
   "inputs": {
     "ce_bundles": {
       "intrvw14.zip": {
@@ -131,7 +131,7 @@
     },
     "components_receipt": {
       "path": "spm_calculator/data/current/ce_inkind_bls_components_2019_2025.json",
-      "sha256": "2c49eb2713b93406706d129ac1bd709b768d43d11fecf7fa1fc51fd552a15462"
+      "sha256": "510f76c80df629370a0465e77b8a8aa368510da8bc95c52d2eceaea7fca04bf8"
     },
     "cpi": {
       "path": "spm_calculator/data/bls/cpi_annual.json",
@@ -17145,7 +17145,7 @@
     "python": "3.14.7",
     "scipy": "1.18.1"
   },
-  "runtime_seconds": 504,
+  "runtime_seconds": 513,
   "schema_version": 5,
   "targets": [2019, 2020, 2021, 2022, 2023, 2024, 2025]
 }

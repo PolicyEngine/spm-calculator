@@ -468,10 +468,10 @@ def render_tables(receipt: dict) -> dict[str, str]:
         [
             "Tenure",
             "BLS corrected",
-            "Replication's definitions, package CPI",
-            "Replication's definitions, FCSUti index",
-            "BLS's written shelter, utilities and food definitions (clothing narrower), package CPI",
-            "BLS's written shelter, utilities and food definitions (clothing narrower), FCSUti index",
+            "`package` (broad)",
+            "`fcsuti` (broad)",
+            "`package_bls_definition` (three footnote-1 departures)",
+            "`fcsuti_bls_definition` (three footnote-1 departures)",
         ],
         [
             [
@@ -566,10 +566,10 @@ def render_tables(receipt: dict) -> dict[str, str]:
     tables["shortfall"] = _table(
         [
             "Tenure",
-            "Replication's definitions, package CPI",
-            "Replication's definitions, FCSUti index",
-            "BLS's written shelter, utilities and food definitions (clothing narrower), package CPI",
-            "BLS's written shelter, utilities and food definitions (clothing narrower), FCSUti index",
+            "`package` (broad)",
+            "`fcsuti` (broad)",
+            "`package_bls_definition` (three footnote-1 departures)",
+            "`fcsuti_bls_definition` (three footnote-1 departures)",
         ],
         [
             [

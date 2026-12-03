@@ -25,9 +25,16 @@ thresholds and on threshold growth.
   component its part of BLS's 1.2 multiplier, we estimate that our shelter term
   supplies at least 59% of each gap, and our rental assistance adds to the
   renter gap. BLS's papers define shelter, utilities and food more narrowly
-  than the replication does, and under those three definitions, with clothing
-  from FMLI's apparel summary, narrower than the papers', we estimate that the
-  replication with home internet and benefits lands 0.8–3.6% above BLS.
+  than the replication does, and under the summary-level definition runs
+  (`package_bls_definition` and `fcsuti_bls_definition`, which depart from
+  Garner and Munoz (2021, footnote 1) on clothing, restaurant alcohol from
+  2023Q2 and non-primary-residence items in FMLI summaries), we estimate that
+  the replication with home internet and benefits spans −0.37 to +2.76% of BLS
+  with the package CPI (19 of 21 cells above BLS) and +0.45 to +2.76% with
+  BLS's FCSUti index (all 21 above). Rebuilding food, shelter and utilities
+  from item-level records (`fcsuti_item_level`, with stated readings and
+  assumptions) spans −2.14 to +1.44% of BLS (mean absolute deviation 0.80%, 8
+  of 21 above).
 - We estimate that home internet changes 2022–2025 threshold growth by −0.54
   points for renters, +0.01 for owners with mortgages and +4.33 for owners
   without mortgages. Owners without mortgages hold less than a tenth of our
@@ -469,8 +476,10 @@ The replication's shelter and utilities hold more than BLS's papers describe,
 and its other approximations (its CPI convention, the food allocation, the
 percentile convention and sample policies) move levels too. In the [comparison
 with BLS components](#comparison-with-bls-components), we split the gap by term
-and rerun the replication under BLS's written shelter, utilities and food
-definitions, with clothing narrower than theirs.
+and rerun the replication under the summary-level definition runs
+(`package_bls_definition` and `fcsuti_bls_definition`, which depart from Garner
+and Munoz (2021, footnote 1) on clothing, restaurant alcohol from 2023Q2 and
+non-primary-residence items in FMLI summaries), plus the item-level runs.
 
 Component lifts, each component alone, in percent of the threshold with home
 internet:
@@ -1251,8 +1260,8 @@ their owned-home and owned-vacation utilities leave there:
 | + member-file sample with rent-free units | −0.69 / −0.69 / −1.83 | −0.50 / −0.64 / −2.40 | −0.57 / −0.70 / −1.26 | −0.52 / −0.73 / −1.08 | −0.68 / −0.61 / −1.18 | −0.48 / −0.46 / −1.14 | −0.49 / −0.51 / −0.41 |
 | + food at home from 80% of UCC 790210 plus UCC 190904 on 2024Q2+ files | +0.00 / +0.00 / +0.00 | +0.00 / +0.00 / +0.00 | +0.00 / +0.00 / +0.00 | +0.00 / +0.00 / +0.00 | +0.00 / +0.00 / +0.00 | +0.00 / +0.00 / +0.00 | −0.02 / +0.03 / +0.04 |
 
-Standard errors of the written-definition run's thresholds
-(`fcsuti_bls_definition`, with clothing narrower than the footnote's) in
+Standard errors of `fcsuti_bls_definition`'s thresholds (with its three
+departures from Garner and Munoz's (2021) footnote 1 noted above) in
 dollars, with home internet / with home internet and benefits / BLS's published
 standard error:
 
@@ -1279,8 +1288,9 @@ standard error in parentheses, which treats BLS's threshold as fixed:
 | 2024 | +2.34 (0.61) | +0.45 (0.87) | +1.78 (1.94) |
 | 2025 | +1.18 (0.84) | +0.74 (0.90) | +0.71 (2.11) |
 
-2022–2025 growth of both written-definition runs, whose clothing is narrower
-than the footnote's, with standard errors in parentheses:
+2022–2025 growth of `package_bls_definition` and `fcsuti_bls_definition` (with
+their three departures from Garner and Munoz's (2021) footnote 1 noted above),
+with standard errors in parentheses:
 
 | Tenure | With home internet | With home internet and benefits | Stage's change, points | Degrees of freedom | Imputed terms removed |
 |---|---:|---:|---:|---:|---:|
@@ -1375,11 +1385,12 @@ growth with and without those terms.
 | Ours, FCSUti index | 2.4 / 2.2 / 2.5 | 2.3 / 1.9 / 2.2 | −0.26 / +0.09 / +0.09 | 20.94 / 22.13 / 21.74 |
 
 Threshold growth with home internet and benefits less BLS's, in percentage
-points, with imputed terms kept → removed from both series (the written
-definitions cover shelter, utilities and food, and those runs' clothing is
-narrower than Garner and Munoz's (2021) footnote 1):
+points, with imputed terms kept → removed from both series
+(`package_bls_definition` and `fcsuti_bls_definition` depart from Garner and
+Munoz's (2021) footnote 1 on clothing, restaurant alcohol from 2023Q2 and
+non-primary-residence items in FMLI summaries):
 
-| Tenure | Replication's definitions, package CPI | Replication's definitions, FCSUti index | BLS's written shelter, utilities and food definitions (clothing narrower), package CPI | BLS's written shelter, utilities and food definitions (clothing narrower), FCSUti index |
+| Tenure | `package` (broad) | `fcsuti` (broad) | `package_bls_definition` (three footnote-1 departures) | `fcsuti_bls_definition` (three footnote-1 departures) |
 |---|---:|---:|---:|---:|
 | Renter | −2.58 → −1.09 | −1.46 → −0.02 | −2.04 → −0.54 | −0.77 → +0.95 |
 | Owner with mortgage | −0.65 → −0.36 | +0.61 → +0.90 | −0.96 → −0.70 | +0.26 → +0.56 |
@@ -1401,9 +1412,10 @@ and −1.70 for owners without mortgages. BLS publishes no unit-level values, so
 we can't measure its rank shifts.
 
 2022–2025 growth with home internet and benefits, under each definition and
-deflator, with the written-definition runs' clothing narrower as above:
+deflator (`package_bls_definition` and `fcsuti_bls_definition` carry the three
+footnote-1 departures noted above):
 
-| Tenure | BLS corrected | Replication's definitions, package CPI | Replication's definitions, FCSUti index | BLS's written shelter, utilities and food definitions (clothing narrower), package CPI | BLS's written shelter, utilities and food definitions (clothing narrower), FCSUti index |
+| Tenure | BLS corrected | `package` (broad) | `fcsuti` (broad) | `package_bls_definition` (three footnote-1 departures) | `fcsuti_bls_definition` (three footnote-1 departures) |
 |---|---:|---:|---:|---:|---:|
 | Renter | +22.15% | +19.56% | +20.69% | +20.10% | +21.37% |
 | Owner with mortgage | +21.61% | +20.96% | +22.22% | +20.66% | +21.87% |
@@ -1596,11 +1608,13 @@ implicates' spread supplies 45–55% of each rise's variance.
 - Every run but the two clothing alternatives takes clothing from FMLI's apparel
   summary, which is narrower than Garner and Munoz (2021, footnote 1) in every
   quarter, and every run keeps restaurant alcohol from 2023Q2, which that footnote
-  leaves out. Every run's food at home also holds UCC 190904, which BLS's SPM
-  methods page doesn't name (the CE dictionary and 2023 erratum include it in
-  `FDHOME` for 2023Q2–2024Q1 and `GROCER` from 2024Q1): the item-level runs
-  carry it in full from 2023Q2, and the others hold it in FMLI's summary through
-  2024Q1 and at 80 percent, inside `GROCER`, from 2024Q2. The item-level runs depart from published text in three more places: they
+  leaves out. Every run except `food_no_190904` holds UCC 190904 in food at
+  home, which BLS's SPM methods page doesn't name (the CE dictionary and 2023
+  erratum include it in `FDHOME` for 2023Q2–2024Q1 and `GROCER` from 2024Q1):
+  `fcsuti_item_level` and `package_item_level` carry it in full from 2023Q2
+  (`food_no_190904` drops it from 2023Q2), and the four summary runs hold it in
+  FMLI's summary through 2024Q1 and at 80 percent, inside `GROCER`, from
+  2024Q2. The item-level runs depart from published text in three more places: they
   count renters' utilities for the current residence only, where the footnote
   counts them for any property but a rented vacation home; they keep rent-free
   units, where Schild (2023) leaves them out; and they count rent-free units'

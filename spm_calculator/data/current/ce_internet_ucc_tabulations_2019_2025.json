@@ -3,7 +3,7 @@
   "generated_by": "scripts/tabulate_ce_internet_uccs.py",
   "generated_on": "2026-12-03",
   "classification": "current_retrospective_research",
-  "git_head": "e80356d28f0d91ef9580da551a60416ae2d54d8e",
+  "git_head": "277b5b5796d16b2b498b2b526c65e18e00a7da31",
   "code_sha256": {
     "scripts/tabulate_ce_internet_uccs.py": "b0fe329372c5ec4f3ca0adfec13aeead065fb2f191d9552a53d7a75839a536be",
     "spm_calculator/ce_internet.py": "c0a1a928b708a418cacef585f07c53a5da84b551d6540733251d9c5ca0fc0f73",
@@ -71,7 +71,7 @@
     },
     "components_receipt": {
       "path": "spm_calculator/data/current/ce_inkind_bls_components_2019_2025.json",
-      "sha256": "2c49eb2713b93406706d129ac1bd709b768d43d11fecf7fa1fc51fd552a15462"
+      "sha256": "510f76c80df629370a0465e77b8a8aa368510da8bc95c52d2eceaea7fca04bf8"
     },
     "replication_receipt": {
       "path": "spm_calculator/data/current/ce_inkind_replication_2019_2025.json",
