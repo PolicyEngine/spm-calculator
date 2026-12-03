@@ -1,5 +1,6 @@
 """Prevent superseded pre-repair benchmark values from returning."""
 
+import re
 import subprocess
 
 BANNED_MARKERS = (
@@ -12,11 +13,28 @@ BANNED_MARKERS = (
 )
 
 
+def _marker_pattern(marker: str) -> str:
+    escaped = re.escape(marker)
+    if marker[0].isdigit():
+        return rf"(^|[^0-9]){escaped}"
+    return escaped
+
+
 def test_tracked_repository_has_no_stale_pre_repair_markers():
     """Search every tracked text file, including generated artifacts."""
     for marker in BANNED_MARKERS:
         result = subprocess.run(
-            ["git", "grep", "-n", "-I", "-F", "-e", marker, "--", "."],
+            [
+                "git",
+                "grep",
+                "-n",
+                "-I",
+                "-E",
+                "-e",
+                _marker_pattern(marker),
+                "--",
+                ".",
+            ],
             check=False,
             capture_output=True,
             text=True,

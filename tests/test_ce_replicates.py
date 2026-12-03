@@ -15,9 +15,10 @@ Invariants, stated in the module docstring:
 5. Results are deterministic.
 
 Differential tests hold the replicate path to the public stage functions,
-and the statistics to independent reference implementations. Receipt
-tests recompute every standard error from the replicates the receipt
-stores.
+with the replication's definitions and with BLS's written food, shelter and
+utilities ones, and the statistics to independent reference implementations. Receipt tests
+recompute every standard error from the replicates the receipt stores, for
+the runs with either definition and for the two item-level runs.
 """
 
 from __future__ import annotations
@@ -33,7 +34,10 @@ from hypothesis import strategies as st
 
 import spm_calculator.ce_replicates as ce_replicates
 from scripts import render_ce_replicate_tables as render
-from spm_calculator.ce_bls_shares import band_components
+from spm_calculator.ce_bls_shares import (
+    apply_bls_paper_definition,
+    band_components,
+)
 from spm_calculator.ce_inkind_stage import (
     IN_KIND_COMPONENTS,
     add_in_kind,
@@ -62,6 +66,7 @@ from spm_calculator.published_thresholds import (
     get_published_thresholds,
     get_standard_errors,
 )
+from tests.test_ce_bls_shares import definition_frame
 from tests.test_ce_inkind import (
     PROPERTY,
     ROOT,
@@ -76,7 +81,16 @@ RECEIPT = CURRENT / "ce_replicate_uncertainty_2019_2025.json"
 REPLICATION_RECEIPT = CURRENT / "ce_inkind_replication_2019_2025.json"
 COMPONENTS_RECEIPT = CURRENT / "ce_inkind_bls_components_2019_2025.json"
 YEARS = tuple(str(year) for year in range(2019, 2026))
-RUNS = ("package", "fcsuti")
+#: The runs with the replication's definitions, then with BLS's written food,
+#: shelter and utilities ones, which the replication receipt does not hold.
+BROAD_RUNS = ("package", "fcsuti")
+DEFINITION_RUNS = ("package_bls_definition", "fcsuti_bls_definition")
+RUNS = BROAD_RUNS + DEFINITION_RUNS
+#: The item-level runs (scripts/compare_ce_inkind_bls_shares.py's
+#: ``ITEM_RUNS``), which the components receipt also holds.
+ITEM_LEVEL_RUNS = ("fcsuti_item_level", "package_item_level")
+#: Every run the uncertainty receipt holds.
+ALL_RUNS = RUNS + ITEM_LEVEL_RUNS
 AMOUNTS = ("imputed_total", "rental_assistance_per_renter", "school_lunch")
 PIPELINE = settings(
     max_examples=6,
@@ -456,6 +470,34 @@ def test_replicates_match_the_public_stage_functions(seed):
                 )
 
 
+@PIPELINE
+@given(seed=st.integers(0, 10_000))
+def test_replicates_of_the_written_definitions_match_the_public_run(seed):
+    """A window restricted to BLS's written food, shelter and utilities
+    definitions, home equity included, runs through the replicates as the comparison script runs it
+    through the public stage functions."""
+    frame = apply_bls_paper_definition(definition_frame(seed, n=120))
+    tables = in_kind_tables(frame, seed)
+    weights = half_sample_weights(frame, seed, 2)
+    cpi = trending_cpi()
+    estimates = replicate_estimates(
+        frame, 2024, tables, weights=weights, cpi_series=cpi
+    )
+    for position in range(3):
+        sample = (
+            frame
+            if position == 0
+            else reweight(frame, weights[:, position - 1])
+        )
+        run = prepare_out_of_pocket(sample, 2024, cpi_series=cpi)
+        assert estimates.without[position] == run.result["thresholds"]
+        for implicate, table in enumerate(tables):
+            assert (
+                estimates.with_stage[implicate][position]
+                == replicate_with_in_kind(run, table)["thresholds"]
+            )
+
+
 def test_identity_guard_rejects_band_means_off_the_thresholds():
     frame = ce_frame(13, n=120)
     run = prepare_out_of_pocket(frame, 2024, cpi_series=flat_cpi())
@@ -608,6 +650,7 @@ def brr_check(block: dict, replicates: list[float]):
 
 
 def rubin_check(block: dict, by_implicate: list[list[float]]):
+    assert all(len(values) == REPLICATES + 1 for values in by_implicate)
     combined = combine_replicated(by_implicate).to_dict()
     for key, value in combined.items():
         if value is None:
@@ -617,21 +660,108 @@ def rubin_check(block: dict, by_implicate: list[list[float]]):
     assert block["by_implicate"] == [v[0] for v in by_implicate]
 
 
+def full_sample_expected(run: str, year: str) -> dict:
+    """The full-sample thresholds a run must reproduce: the replication
+    receipt's for the runs with its definitions, and the components
+    receipt's for the written-definition and item-level runs."""
+    if run in DEFINITION_RUNS + ITEM_LEVEL_RUNS:
+        components = json.loads(COMPONENTS_RECEIPT.read_text())
+        record = components["runs"][run]["years"][year]
+        return {
+            "without_in_kind": record["without_in_kind"]["thresholds"],
+            "with_in_kind_by_implicate": record["with_in_kind"][
+                "thresholds_by_implicate"
+            ],
+        }
+    expected = json.loads(REPLICATION_RECEIPT.read_text())["results"][year]
+    return expected["fcsuti_deflated"] if run == "fcsuti" else expected
+
+
+def test_receipt_holds_every_run():
+    """The receipt holds the comparison script's four runs and its two
+    item-level runs, each with its deflator, and checks the
+    written-definition and item-level runs against the components
+    receipt."""
+    from scripts.compare_ce_inkind_bls_shares import ITEM_RUNS
+    from scripts.compare_ce_inkind_bls_shares import RUNS as COMPARED
+    from scripts.estimate_ce_replicate_uncertainty import (
+        BROAD_RUNS as SCRIPT_BROAD_RUNS,
+    )
+    from scripts.estimate_ce_replicate_uncertainty import (
+        ITEM_LEVEL_RUNS as SCRIPT_ITEM_LEVEL_RUNS,
+    )
+    from scripts.estimate_ce_replicate_uncertainty import (
+        RUNS as SCRIPT_RUNS,
+    )
+
+    receipt = committed_receipt()
+    assert SCRIPT_RUNS == COMPARED
+    assert SCRIPT_BROAD_RUNS == BROAD_RUNS
+    assert SCRIPT_ITEM_LEVEL_RUNS == ITEM_RUNS
+    assert set(ITEM_RUNS) == set(ITEM_LEVEL_RUNS)
+    assert tuple(receipt["runs"]) == tuple(sorted(ALL_RUNS))
+    deflators = {
+        **{run: deflator for run, (deflator, _) in SCRIPT_RUNS.items()},
+        **{run: spec[0] for run, spec in ITEM_RUNS.items()},
+    }
+    for run in RUNS:
+        assert SCRIPT_RUNS[run][1] == (run in DEFINITION_RUNS)
+    for run in ALL_RUNS:
+        assert receipt["runs"][run]["deflator"] == (
+            "package composite CPI"
+            if deflators[run] == "package"
+            else "BLS's published FCSUti index"
+        )
+    items = receipt["checks"]["item_level_runs"]
+    assert items["runs"] == list(ITEM_RUNS)
+    assert items["with_home_internet_matches_components_receipt"] is True
+    assert (
+        items["with_in_kind_largest_relative_gap"]
+        <= items["with_in_kind_tolerance"]
+    )
+    assert items["amounts_largest_relative_gap"] <= items["amounts_tolerance"]
+    assert (
+        items["threshold_identity_largest_relative_gap"]
+        <= items["threshold_identity_tolerance"]
+        == IDENTITY_TOLERANCE
+    )
+    assert (
+        items["all_rules_off_largest_relative_gap_from_fcsuti"]
+        <= items["all_rules_off_tolerance"]
+    )
+    checks = receipt["checks"]["bls_definition_runs"]
+    assert checks["runs"] == list(DEFINITION_RUNS)
+    assert checks["with_home_internet_matches_components_receipt"] is True
+    assert (
+        checks["with_in_kind_largest_relative_gap"]
+        <= checks["with_in_kind_tolerance"]
+    )
+    assert (
+        checks["amounts_largest_relative_gap"] <= checks["amounts_tolerance"]
+    )
+    assert (
+        checks["threshold_identity_largest_relative_gap"]
+        <= checks["threshold_identity_tolerance"]
+        == IDENTITY_TOLERANCE
+    )
+    assert "home-equity" in receipt["method"]["bls_written_definitions"]
+
+
 def test_receipt_standard_errors_recompute_from_its_replicates():
     receipt = committed_receipt()
-    replication = json.loads(REPLICATION_RECEIPT.read_text())
-    for run in RUNS:
+    for run in ALL_RUNS:
         for year in YEARS:
             record = receipt["runs"][run]["years"][year]
             stored = record["replicates"]
-            expected = replication["results"][year]
-            if run == "fcsuti":
-                expected = expected["fcsuti_deflated"]
+            expected = full_sample_expected(run, year)
             for tenure in TENURES:
                 without = stored["without_in_kind"][tenure]
                 brr_check(record["without_in_kind"][tenure], without)
                 assert without[0] == expected["without_in_kind"][tenure]
                 with_stage = stored["with_in_kind"][tenure]
+                assert len(with_stage) == len(
+                    expected["with_in_kind_by_implicate"]
+                )
                 rubin_check(record["with_in_kind"][tenure], with_stage)
                 for implicate, values in enumerate(with_stage):
                     assert values[0] == pytest.approx(
@@ -651,7 +781,7 @@ def test_receipt_standard_errors_recompute_from_its_replicates():
 
 def test_receipt_bls_comparison():
     receipt = committed_receipt()
-    for run in RUNS:
+    for run in ALL_RUNS:
         ratios = {"without_in_kind": [], "with_in_kind": []}
         for year in YEARS:
             record = receipt["runs"][run]["years"][year]
@@ -684,7 +814,7 @@ def growth(base, target):
 def test_receipt_growth_recomputes_from_its_replicates():
     receipt = committed_receipt()
     components = json.loads(COMPONENTS_RECEIPT.read_text())
-    for run in RUNS:
+    for run in ALL_RUNS:
         years = receipt["runs"][run]["years"]
         for span, block in receipt["runs"][run]["growth"].items():
             base, target = span.split("-")
@@ -767,6 +897,23 @@ def test_receipt_growth_recomputes_from_its_replicates():
             )
 
 
+def test_printed_growth_matches_the_estimate_its_error_covers():
+    """The tables print growth of the mean thresholds beside the standard
+    error of Rubin's mean of the implicates' growth. The page says the two
+    differ by at most 0.01 points in every run."""
+    receipt = committed_receipt()
+    for run in ALL_RUNS:
+        assert render.largest_growth_difference(receipt, run) <= 0.01, run
+
+
+def test_receipt_reads_the_components_receipts_bundles():
+    receipt = committed_receipt()
+    components = json.loads(COMPONENTS_RECEIPT.read_text())
+    assert (
+        receipt["inputs"]["ce_bundles"] == components["inputs"]["ce_bundles"]
+    )
+
+
 def test_receipt_intervals_use_t_quantiles():
     stats = pytest.importorskip("scipy.stats")
     receipt = committed_receipt()
@@ -777,6 +924,17 @@ def test_receipt_intervals_use_t_quantiles():
             assert entry["t_975"] == pytest.approx(
                 float(stats.t.ppf(0.975, entry["df"])), rel=1e-12
             )
+
+
+def test_render_script_names_the_main_run():
+    """The docs' main standard errors come from the comparison script's
+    main run, and the item-level growth table holds both item-level
+    runs."""
+    from scripts.compare_ce_inkind_bls_shares import ITEM_RUNS, MAIN_RUN
+
+    assert render.MAIN_RUN == MAIN_RUN
+    assert set(render.ITEM_RUN_NAMES) == set(ITEM_RUNS)
+    assert render.DEFINITION_RUN in render.DEFINITION_RUN_NAMES
 
 
 def test_docs_page_holds_the_receipt_tables():

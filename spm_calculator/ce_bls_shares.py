@@ -65,12 +65,16 @@ Invariants, tested in ``tests/test_ce_bls_shares.py``:
   row less broadband (:func:`separate_share_errors`);
 - imputed and non-imputed shares of growth beyond inflation sum to one;
 - :func:`apply_bls_paper_definition` lowers each unit's FCSUti by exactly
-  the amounts it removes, and a second application changes nothing.
+  the amounts it removes, and a second application changes nothing;
+- :func:`read_home_equity` takes each unit's home-equity amounts from the
+  MTBI records whose sums reproduce the unit's FMLI mortgage principal and
+  interest summaries, and stops when they do not.
 """
 
 from __future__ import annotations
 
 import re
+import zipfile
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -79,7 +83,7 @@ from typing import Mapping, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from spm_calculator.ce_internet import INTERNET_COLUMN
+from spm_calculator.ce_internet import INTERNET_COLUMN, mtbi_member
 from spm_calculator.ce_threshold import (
     MEDIAN_SHARE,
     _food_expenditure,
@@ -137,12 +141,66 @@ _ROWS = {
 }
 #: FMLI summaries the replication's shelter holds beyond BLS's written
 #: definition, or food beyond it.
-_REMOVED_PAIRS = {
+_FMLI_REMOVED_PAIRS = {
     "other_lodging": ("OTHLODPQ", "OTHLODCQ"),
     "rent_as_pay": ("RNTAPYPQ", "RNTAPYCQ"),
     "meals_as_pay": ("FDMAPPQ", "FDMAPCQ"),
     "vacation_home_principal": ("MRTPRNOP", "MRTPRNOC"),
 }
+#: CE Interview UCCs for home-equity loans and lines of credit, as the CE
+#: PUMD dictionary's Codes tab names them: 830203, "Reduction mortgage
+#: principal, home equity loan (owned home)"; 880120, "Principal paid, home
+#: equity line of credit (owned home)"; 220313, "Interest paid, home equity
+#: loan"; and 880110, "Interest paid, home equity line of credit".
+HOME_EQUITY_UCCS = {
+    "home_equity_principal": (830203, 880120),
+    "home_equity_interest": (220313, 880110),
+}
+#: The FMLI summary pair (last quarter, this quarter) that holds each
+#: home-equity amount, every UCC the dictionary's formula sums into it, and
+#: the sign that turns MTBI costs into the summary's dollars. ``EMRTPNOP``
+#: and ``EMRTPNOC`` sum UCCs 830201, 830203 and 880120; from 2007Q2,
+#: ``MRTINTPQ`` and ``MRTINTCQ`` sum 220311, 220313 and 880110. No MTBI
+#: record for the three principal UCCs in the 2014Q2-2025Q1 files carries a
+#: positive cost, and ``EMRTPNO`` holds minus their sum.
+MORTGAGE_SUMMARIES = {
+    "home_equity_principal": (
+        ("EMRTPNOP", "EMRTPNOC"),
+        (830201, 830203, 880120),
+        -1.0,
+    ),
+    "home_equity_interest": (
+        ("MRTINTPQ", "MRTINTCQ"),
+        (220311, 220313, 880110),
+        1.0,
+    ),
+}
+#: Columns holding each unit's home-equity outlays from its MTBI records,
+#: as (last quarter, this quarter), the halves of the FMLI ``PQ`` and
+#: ``CQ`` pairs.
+HOME_EQUITY_COLUMNS = {
+    "home_equity_principal": (
+        "home_equity_principal_pq",
+        "home_equity_principal_cq",
+    ),
+    "home_equity_interest": (
+        "home_equity_interest_pq",
+        "home_equity_interest_cq",
+    ),
+}
+#: The columns :func:`read_home_equity` adds to an FMLI frame.
+HOME_EQUITY_INPUTS = tuple(
+    column for pair in HOME_EQUITY_COLUMNS.values() for column in pair
+)
+#: Dollars of disagreement :func:`read_home_equity` accepts between a unit's
+#: MTBI records and the FMLI summary they sum.
+MTBI_TOLERANCE = 0.01
+#: Amounts the replication's shelter holds beyond BLS's written
+#: definition, or food beyond it, with the columns that hold each.
+_REMOVED_PAIRS = {**_FMLI_REMOVED_PAIRS, **HOME_EQUITY_COLUMNS}
+#: Owned-home mortgage principal outlays, which the replication adds to
+#: shelter, as (last quarter, this quarter).
+_PRINCIPAL_PAIR = ("EMRTPNOP", "EMRTPNOC")
 #: FMLI summaries of vacation-home utilities, which ``UTIL`` holds, as
 #: (owned vacation homes, rented vacation homes) for each ``UTIL`` column.
 _VACATION_UTILITIES = {
@@ -154,10 +212,12 @@ _VACATION_UTILITIES = {
 OWNER_CODES = (1, 2, 3)
 #: The FMLI columns that hold amounts the definition removes.
 _REMOVED_COLUMNS = tuple(
-    column for pair in _REMOVED_PAIRS.values() for column in pair
+    column for pair in _FMLI_REMOVED_PAIRS.values() for column in pair
 ) + tuple(column for pair in _VACATION_UTILITIES.values() for column in pair)
 #: The FMLI columns :func:`band_definition_pieces` and
 #: :func:`apply_bls_paper_definition` read, beyond the replication's own.
+#: They also read :data:`HOME_EQUITY_INPUTS`, which
+#: :func:`read_home_equity` takes from the MTBI file.
 DEFINITION_COLUMNS = _REMOVED_COLUMNS + (
     "OWNDWEPQ",
     "OWNDWECQ",
@@ -167,7 +227,11 @@ DEFINITION_COLUMNS = _REMOVED_COLUMNS + (
 #: The columns :func:`apply_bls_paper_definition` and
 #: :func:`removed_by_bls_paper_definition` need.
 _DEFINITION_INPUTS = (
-    ("CUTENURE",) + tuple(_VACATION_UTILITIES) + _REMOVED_COLUMNS
+    ("CUTENURE",)
+    + tuple(_VACATION_UTILITIES)
+    + _PRINCIPAL_PAIR
+    + _REMOVED_COLUMNS
+    + HOME_EQUITY_INPUTS
 )
 
 
@@ -728,6 +792,127 @@ def _vacation_utilities(frame: pd.DataFrame, column: str) -> pd.Series:
     )
 
 
+def read_home_equity(
+    fmli: pd.DataFrame, tolerance: float = MTBI_TOLERANCE
+) -> tuple[pd.DataFrame, dict]:
+    """Each FMLI unit's home-equity outlays from its MTBI records.
+
+    ``fmli`` must come from :func:`spm_calculator.ce_threshold.load_ce_quarter`,
+    whose ``attrs["source"]`` names the bundle and member and whose
+    ``ce_year`` and ``ce_quarter`` give the collection quarter. As
+    :func:`spm_calculator.ce_internet.read_internet_costs` does, this reads
+    the MTBI file beside the FMLI file in the same bundle. A record whose
+    reference month (``REF_YR``, ``REF_MO``) falls in the collection quarter
+    counts toward this quarter's column (FMLI's ``CQ``), and one in the
+    quarter before toward last quarter's (``PQ``). Each cost takes its
+    summary's sign from :data:`MORTGAGE_SUMMARIES`, so the amounts come out
+    as outlays.
+
+    Every unit's records for all the UCCs that ``EMRTPNOP``, ``EMRTPNOC``,
+    ``MRTINTPQ`` and ``MRTINTCQ`` sum must reproduce those summaries within
+    ``tolerance`` dollars, so the home-equity amounts are the parts of the
+    summaries the replication reads.
+
+    Returns:
+        The :data:`HOME_EQUITY_INPUTS` columns, aligned to ``fmli``'s rows,
+        and a record of the check: units, MTBI records and the largest
+        unit gap for each summary.
+
+    Raises:
+        ValueError: If ``fmli`` lacks its source or one collection quarter,
+            a ``NEWID`` repeats, a record names a unit not in ``fmli``, a
+            cost or reference month does not parse as a finite number, a
+            reference month falls outside the two quarters, or a unit's
+            records miss a summary by more than ``tolerance``.
+    """
+    source = fmli.attrs.get("source") or {}
+    bundle, member = source.get("bundle_path"), source.get("member")
+    if not bundle or not member:
+        raise ValueError(
+            "FMLI frame lacks attrs['source'] from load_ce_quarter"
+        )
+    collection = fmli[["ce_year", "ce_quarter"]].drop_duplicates()
+    if len(collection) != 1:
+        raise ValueError(f"{member}: expected one collection quarter")
+    year, quarter = (int(v) for v in collection.iloc[0])
+    target = mtbi_member(member)
+    with zipfile.ZipFile(bundle) as archive:
+        if target not in archive.namelist():
+            raise FileNotFoundError(f"{target} not found in {bundle}")
+        with archive.open(target) as handle:
+            mtbi = pd.read_csv(
+                handle,
+                usecols=["NEWID", "UCC", "COST", "REF_YR", "REF_MO"],
+                low_memory=False,
+            )
+    newids = fmli["NEWID"]
+    if not newids.is_unique:
+        raise ValueError(f"{member}: NEWID repeats")
+    wanted = sorted(
+        {ucc for _, uccs, _ in MORTGAGE_SUMMARIES.values() for ucc in uccs}
+    )
+    ucc = pd.to_numeric(mtbi["UCC"], errors="coerce")
+    rows = mtbi.loc[ucc.isin(wanted)]
+    ucc = ucc.loc[rows.index].to_numpy()
+    values = rows[["COST", "REF_YR", "REF_MO"]].apply(
+        pd.to_numeric, errors="raise"
+    )
+    if not np.isfinite(values.to_numpy(dtype=float)).all():
+        raise ValueError(f"{target}: mortgage records must be finite")
+    unknown = pd.Index(rows["NEWID"]).difference(pd.Index(newids))
+    if len(unknown):
+        raise ValueError(
+            f"{target}: {len(unknown)} NEWIDs with mortgage records are not "
+            f"in {member}"
+        )
+    month = values["REF_YR"].to_numpy() * 12 + values["REF_MO"].to_numpy() - 1
+    reference = month // 3
+    this_quarter = reference == 4 * year + quarter - 1
+    last_quarter = reference == 4 * year + quarter - 2
+    if not (this_quarter | last_quarter).all():
+        raise ValueError(
+            f"{target}: mortgage records outside {year}Q{quarter} and the "
+            "quarter before"
+        )
+    cost = values["COST"].to_numpy(dtype=float)
+    unit = rows["NEWID"].to_numpy()
+
+    def by_unit(uccs, sign: float, half: np.ndarray) -> np.ndarray:
+        use = np.isin(ucc, uccs) & half
+        totals = pd.Series(sign * cost[use]).groupby(unit[use]).sum()
+        return totals.reindex(newids.to_numpy(), fill_value=0.0).to_numpy()
+
+    out = pd.DataFrame(index=fmli.index)
+    check = {"units": len(fmli), "summaries": {}}
+    for name, (pair, uccs, sign) in MORTGAGE_SUMMARIES.items():
+        largest = 0.0
+        for column, part, half in zip(
+            pair, HOME_EQUITY_COLUMNS[name], (last_quarter, this_quarter)
+        ):
+            if column not in fmli:
+                raise ValueError(f"{member} lacks {column}")
+            summary = _number(fmli, column).to_numpy(dtype=float)
+            gap = np.abs(by_unit(uccs, sign, half) - summary)
+            if gap.max(initial=0.0) > tolerance:
+                raise ValueError(
+                    f"{target}: UCCs {uccs} miss {column} by up to "
+                    f"{gap.max():.4f} dollars for "
+                    f"{int((gap > tolerance).sum())} units"
+                )
+            largest = max(largest, float(gap.max(initial=0.0)))
+            out[part] = by_unit(HOME_EQUITY_UCCS[name], sign, half)
+        records = np.isin(ucc, uccs)
+        check["summaries"][name] = {
+            "fmli": list(pair),
+            "mtbi_uccs": list(uccs),
+            "mtbi_sign": sign,
+            "records": int(records.sum()),
+            "records_against_sign": int((sign * cost[records] < 0).sum()),
+            "largest_unit_gap_dollars": largest,
+        }
+    return out, check
+
+
 def removed_by_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
     """The quarterly dollars each unit holds beyond BLS's written definition."""
     _require_definition_inputs(frame)
@@ -745,7 +930,16 @@ def removed_by_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def apply_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
-    """Restrict raw FMLI columns to the definitions in BLS's SPM papers.
+    """Restrict raw FMLI columns to the food, shelter and utilities
+    definitions in BLS's SPM papers and slides.
+
+    Three departures from Garner and Munoz (2021), footnote 1, stay in the
+    result: clothing is FMLI's apparel summary, narrower than the footnote's;
+    from 2023Q2 food away from home holds restaurant alcohol; and, since FMLI's
+    summaries carry no property code, whatever shelter they hold on former
+    homes, other rented units and land or business property stays, as do
+    owners' utilities for such property under the renters' UCCs (suffix 1) or
+    as vacation-home coal, wood and other fuels.
 
     Garner and Munoz (2021,
     https://www.bls.gov/pir/spm/garner_spm_choices_03_15_21.pdf) restrict
@@ -754,12 +948,22 @@ def apply_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
     renters' utilities for any property but a rented vacation home. Other
     lodging holds vacation homes, school housing and lodging on trips, per
     the CE hierarchy and glossary (https://www.bls.gov/cex/csxgloss.htm).
-    The FMLI summary of each amount is:
+    Garner's 2020 Brookings slides list home equity loans and lines of
+    credit among what FCSU does not include: "Home equity loans or lines of
+    credit", in red under "Already incorporated in FCSU—does not include in
+    red" (Garner 2020, slide 40,
+    https://www.bls.gov/pir/spm/Garner_Brookings_Changs_10_14_20.pdf). The
+    slides name no UCCs. The FMLI summary of each amount is:
 
     - ``OTHLOD``, which ``SHELT`` adds;
     - ``RNTAPY``, which ``RENDWE`` and so ``SHELT`` add;
     - ``MRTPRNO``, the vacation-home principal the replication adds to
       shelter;
+    - home-equity loan and line of credit principal, UCCs 830203 and
+      880120, which ``EMRTPNO``, the owned-home principal the replication
+      adds to shelter, sums;
+    - home-equity loan and line of credit interest, UCCs 220313 and 880110,
+      which ``MRTINT`` sums, and ``OWNDWE`` and so ``SHELT`` add;
     - ``FDMAP``, which ``FDAWAY`` and so ``FOOD`` add;
     - ``UTILOWN`` and ``UTILRNT``, utilities for owned and rented vacation
       homes, which ``UTIL`` adds through its electricity, natural gas,
@@ -767,8 +971,14 @@ def apply_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
       (https://www.bls.gov/cex/pumd/ce-pumd-interview-diary-dictionary.xlsx).
       Neither holds telephone service.
 
-    ``CUTENURE`` codes 1-3 count as owners and every other code as a
-    renter.
+    FMLI has no summary of the home-equity amounts, so they come from
+    :data:`HOME_EQUITY_INPUTS`, which :func:`read_home_equity` takes from
+    the MTBI file. The function removes them from every unit that holds
+    them, whatever its tenure, since the replication adds ``SHELT`` and
+    ``EMRTPNO`` to every unit's shelter. It also removes the interest from
+    ``OWNDWE`` and ``MRTINT`` when the frame carries them, so
+    :func:`shelter_pieces` still sum to shelter. ``CUTENURE`` codes 1-3
+    count as owners and every other code as a renter.
 
     Returns:
         A copy of ``frame`` with those amounts removed and their columns
@@ -778,11 +988,26 @@ def apply_bls_paper_definition(frame: pd.DataFrame) -> pd.DataFrame:
     """
     _require_definition_inputs(frame)
     out = frame.copy()
-    for suffix in ("PQ", "CQ"):
+    principal_parts, interest_parts = (
+        HOME_EQUITY_COLUMNS["home_equity_principal"],
+        HOME_EQUITY_COLUMNS["home_equity_interest"],
+    )
+    for suffix, principal_column, principal, interest in zip(
+        ("PQ", "CQ"), _PRINCIPAL_PAIR, principal_parts, interest_parts
+    ):
+        home_equity_interest = _number(out, interest)
         out[f"SHELT{suffix}"] = (
             _number(out, f"SHELT{suffix}")
             - _number(out, f"OTHLOD{suffix}")
             - _number(out, f"RNTAPY{suffix}")
+            - home_equity_interest
+        )
+        for stem in ("OWNDWE", "MRTINT"):
+            column = f"{stem}{suffix}"
+            if column in out:
+                out[column] = _number(out, column) - home_equity_interest
+        out[principal_column] = _number(out, principal_column) - _number(
+            out, principal
         )
         meals = _number(out, f"FDMAP{suffix}")
         for stem in ("FOOD", "FDAWAY"):
@@ -848,14 +1073,17 @@ def shelter_pieces(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def band_definition_pieces(frame: pd.DataFrame) -> dict[str, dict[str, float]]:
-    """In-band means of :func:`shelter_pieces`, meals as pay, and the
-    vacation-home utilities BLS's papers leave out.
+    """In-band means of :func:`shelter_pieces`, meals as pay, the
+    vacation-home utilities BLS's papers leave out, and the home-equity
+    principal and interest BLS's slides leave out.
 
     Returns:
         ``pooled`` and one entry per tenure, each mapping a piece to its
         mean in threshold-year 2A2C dollars. ``vacation_utilities`` holds
         owners' utilities for owned and rented vacation homes and renters'
-        for rented ones.
+        for rented ones. ``home_equity_principal`` is part of
+        ``owned_home_principal`` and ``home_equity_interest`` part of
+        ``owned_home``, so neither adds to the shelter pieces' sum.
     """
     pieces = shelter_pieces(frame)
     quarterly = _quarterly_factor(frame)
@@ -870,6 +1098,10 @@ def band_definition_pieces(frame: pd.DataFrame) -> dict[str, dict[str, float]]:
         ).to_numpy(dtype=float)
         * quarterly
     )
+    for name, (pq, cq) in HOME_EQUITY_COLUMNS.items():
+        pieces[name] = _sum_pair(frame, pq, cq).to_numpy(dtype=float) * (
+            quarterly
+        )
     weights = frame["ce_weight"].to_numpy(dtype=float)
     mask = band_mask(frame["fcsuti_2a2c"].to_numpy(dtype=float), weights)
     tenure = frame["tenure_type"].to_numpy(dtype=object)

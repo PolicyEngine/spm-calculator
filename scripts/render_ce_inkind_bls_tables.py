@@ -30,11 +30,14 @@ TENURE_NAMES = {
     "owner_with_mortgage": "Owner with mortgage",
     "owner_without_mortgage": "Owner without mortgage",
 }
-#: Shelter pieces BLS's papers leave out.
+#: Shelter pieces BLS's papers and slides leave out. Home-equity principal
+#: and interest are parts of the owned-home pieces.
 OUTSIDE_BLS_SHELTER = (
     "other_lodging",
     "vacation_home_principal",
     "rent_as_pay",
+    "home_equity_principal",
+    "home_equity_interest",
 )
 GAP_ROWS = (
     ("imputed", "Imputed benefits"),
@@ -184,7 +187,7 @@ def summarize(receipt: dict) -> dict:
                 for t in TENURES
             },
         }
-        if not record["bls_written_definitions"]:
+        if record.get("bls_written_definitions") is False:
             block["vacation_utilities_dollars"] = {
                 t: _range(
                     data[y]["with_in_kind"]["band_pieces"][t][
@@ -194,6 +197,32 @@ def summarize(receipt: dict) -> dict:
                 )
                 for t in TENURES
             }
+            block["home_equity_dollars"] = {
+                t: {
+                    piece: _range(
+                        data[y]["with_in_kind"]["band_pieces"][t][piece]
+                        for y in years
+                    )
+                    for piece in (
+                        "home_equity_principal",
+                        "home_equity_interest",
+                    )
+                }
+                for t in TENURES
+            }
+            block["home_equity_share_of_shelter_excess_percent"] = _range(
+                100
+                * (
+                    data[y]["with_in_kind"]["band_pieces"][t][
+                        "home_equity_principal"
+                    ]
+                    + data[y]["with_in_kind"]["band_pieces"][t][
+                        "home_equity_interest"
+                    ]
+                )
+                / data[y]["shelter_excess_dollars"][t]
+                for y, t in cells
+            )
             block["other_lodging_dollars"] = _range(
                 data[y]["with_in_kind"]["band_pieces"][t]["other_lodging"]
                 for y, t in cells
@@ -439,10 +468,10 @@ def render_tables(receipt: dict) -> dict[str, str]:
         [
             "Tenure",
             "BLS corrected",
-            "Replication's definitions, package CPI",
-            "Replication's definitions, FCSUti index",
-            "BLS's written definitions, package CPI",
-            "BLS's written definitions, FCSUti index",
+            "`package` (broad)",
+            "`fcsuti` (broad)",
+            "`package_bls_definition` (three footnote-1 departures)",
+            "`fcsuti_bls_definition` (three footnote-1 departures)",
         ],
         [
             [
@@ -537,10 +566,10 @@ def render_tables(receipt: dict) -> dict[str, str]:
     tables["shortfall"] = _table(
         [
             "Tenure",
-            "Replication's definitions, package CPI",
-            "Replication's definitions, FCSUti index",
-            "BLS's written definitions, package CPI",
-            "BLS's written definitions, FCSUti index",
+            "`package` (broad)",
+            "`fcsuti` (broad)",
+            "`package_bls_definition` (three footnote-1 departures)",
+            "`fcsuti_bls_definition` (three footnote-1 departures)",
         ],
         [
             [
@@ -548,6 +577,141 @@ def render_tables(receipt: dict) -> dict[str, str]:
                 *(_shortfall(receipt["runs"][run], t) for run in all_runs),
             ]
             for t in TENURES
+        ],
+    )
+    if "item_level" in receipt:
+        tables.update(_item_level_tables(receipt))
+    return tables
+
+
+#: What the main run does that each leave-one-out variant does not; the
+#: receipt's effect is 100 (main / variant - 1).
+VARIANT_NAMES = {
+    "pay_kept": "Meals and rent as pay out",
+    "other_lodging_kept": "Other lodging out",
+    "vacation_kept": "Vacation homes out",
+    "home_equity_kept": "Home equity out",
+    "cross_tenure_kept": "Cross-tenure items out",
+    "current_residence_off": "Property-code rules (current-home shield for codes 1-4; former home, other property and vacation by code for every tenure)",
+    "former_home_kept": "Former home out",
+    "former_home_dropped": "Former home kept",
+    "other_property_kept": "Other property out",
+    "renter_utilities_garner2021": "Renters' utilities for the current residence only, against all but rented vacation homes",
+    "renter_utilities_current_only": "Renters' utilities for all but rented vacation homes, against the current residence only",
+    "food_fmli": "Food at home from 80% of UCC 790210 plus UCC 190904 on 2024Q2+ files, against FMLI's",
+    "food_all_quarters": "FMLI food at home before 2023Q2, against 80% of UCC 790210 plus UCC 190904 in every quarter",
+    "food_no_190904": "Food at home with UCC 190904 from 2023Q2, against 80% of UCC 790210 alone",
+    "rent_free_vacation_code_dropped": "Rent-free units' utility-section records coded as a rented vacation property kept as their own home's, against out",
+    "rent_free_unowned_code_dropped": "Rent-free units' records coded for a property neither owned nor rented kept as their own home's, against out",
+    "insurance_least_current": "Insurance covering several properties at the most current one, against the least current",
+    "unresolved_property_dropped": "Records whose property reference names no property kept, against out",
+    "no_property_code_cross_tenure": "The four shelter and utility UCCs new in the 2024Q2 housing section kept for every tenure, against the cross-tenure rule",
+    "apparel_groupings": "Clothing from FMLI's apparel summary, against that plus every code it leaves out that the CE's Interview groupings list under “Apparel and services”, and men's suits (360110) from 2021Q2",
+    "apparel_ten_codes": "Clothing from FMLI's apparel summary, against that plus the ten other-apparel codes it leaves out from 2021Q2",
+    "tenure5_renter": "Rent-free units with owners without mortgages, against renters",
+    "tenure5_pooled_only": "Rent-free units with owners without mortgages, against the band alone",
+    "tenure5_excluded": "Rent-free units included, against excluded",
+    "unit_rule_fmli": "Member-file adults and children, against FMLI counts",
+}
+STAGE_NAMES = {
+    "written_definition": "Written food, shelter and utilities definitions (pay, other lodging, vacation homes)",
+    "home_equity": "+ home equity",
+    "cross_tenure": "+ cross-tenure items (renters' utilities exempt until the next stage)",
+    "current_residence": "+ current residence (property codes; renters' utilities for the current residence only)",
+    "sample": "+ member-file sample with rent-free units",
+    "food_at_home": "+ food at home from 80% of UCC 790210 plus UCC 190904 on 2024Q2+ files",
+}
+
+
+#: The variants whose rule should reach no record in the files. When the
+#: receipt counts none, the table says so rather than print an effect.
+NO_RECORD_VARIANTS = ("no_property_code_cross_tenure",)
+
+
+def _by_tenure(effects: dict) -> str:
+    return " / ".join(_signed(effects[t]) for t in TENURES)
+
+
+def _effect_cells(name: str, entry: dict, years: list[str]) -> list[str]:
+    """A leave-one-out row's cells: "moves no record" for a
+    :data:`NO_RECORD_VARIANTS` row whose record count is zero in every year,
+    else its effects.
+
+    Raises:
+        ValueError: If such a row tags no record unlike the main run and
+            still moves a threshold.
+    """
+    effects = [entry["years"][y]["main_effect_percent"] for y in years]
+    if name not in NO_RECORD_VARIANTS or any(
+        entry["years"][y]["records_tagged_unlike_main"] for y in years
+    ):
+        return [_by_tenure(effect["with_in_kind"]) for effect in effects]
+    if any(
+        value != 0.0
+        for effect in effects
+        for stage in effect.values()
+        for value in stage.values()
+    ):
+        raise ValueError(f"{name} moves a threshold")
+    return ["moves no record"] * len(years)
+
+
+def _item_level_tables(receipt: dict) -> dict[str, str]:
+    """Tables for the item-level runs, in percent of each threshold with
+    in-kind benefits, renter / owner with mortgage / owner without
+    mortgage."""
+    years = _years(receipt)
+    item = receipt["item_level"]
+    tables = {
+        "gap_item_level_fcsuti": _gap_table(receipt, "fcsuti_item_level"),
+        "gap_item_level_package": _gap_table(receipt, "package_item_level"),
+    }
+    tables["item_level_effects"] = _table(
+        ["Main run's choice", *years],
+        [
+            [
+                VARIANT_NAMES.get(name, name),
+                *_effect_cells(name, item["leave_one_out"][name], years),
+            ]
+            for name in item["leave_one_out_ranking"]
+        ],
+    )
+    tables["definition_run_apparel"] = _table(
+        ["Run's choice", *years],
+        [
+            [
+                VARIANT_NAMES[name],
+                *(
+                    _by_tenure(
+                        variant["years"][y]["run_effect_percent"][
+                            "with_in_kind"
+                        ]
+                    )
+                    for y in years
+                ),
+            ]
+            for name, variant in item["definition_run_apparel"][
+                "variants"
+            ].items()
+        ],
+    )
+    cumulative = item["cumulative"]["years"]
+    # The receipt's keys are sorted; its order list gives the path.
+    order = item["cumulative"]["order"]
+    tables["item_level_cumulative"] = _table(
+        ["Stage", *years],
+        [
+            [
+                STAGE_NAMES.get(stage, stage),
+                *(
+                    _by_tenure(
+                        cumulative[y][stage]["effect_percent"]["with_in_kind"]
+                    )
+                    for y in years
+                ),
+            ]
+            for stage in order
+            if stage != "broad"
         ],
     )
     return tables
