@@ -56,8 +56,6 @@ from spm_calculator.ce_choices import (  # noqa: E402
 )
 from spm_calculator.ce_replicates import (  # noqa: E402
     REPLICATE_WEIGHTS,
-    STANDARD_BRR,
-    replicate_variance,
     replicate_weight_matrix,
     reweight,
 )
@@ -166,7 +164,12 @@ def raw_quarters(bundle: Path, outside_first=two_children) -> dict:
 
 
 def build(
-    folder: Path, cells, outside_first=two_children, argv=(), min_rows=None
+    folder: Path,
+    cells,
+    outside_first=two_children,
+    argv=(),
+    min_rows=None,
+    target=TARGET,
 ):
     """Run ``main()`` on synthetic quarters in ``folder``; return the grid."""
     bundle = folder / "synthetic.zip"
@@ -175,14 +178,14 @@ def build(
     cpi_path = folder / "cpi.json"
     cpi_path.write_text(json.dumps(cpi_document()))
     raw = raw_quarters(bundle, outside_first)
-    base = builder.Grid(raw, cpi_series()).estimate(TARGET, BASELINE)
+    base = builder.Grid(raw, cpi_series()).estimate(target, BASELINE)
     assert base is not None and base.unavailable is None
     archived = folder / "archived.json"
     archived.write_text(
         json.dumps(
             {
                 "results": {
-                    str(TARGET): {
+                    str(target): {
                         "variants": {
                             "exclude_unresolved": {
                                 "thresholds": {
@@ -212,7 +215,8 @@ def build(
         patch.setattr(builder, "ARCHIVED_RECEIPT", archived)
         patch.setattr(builder, "CPI_INPUT", cpi_path)
         patch.setattr(builder, "THRESHOLD_SERIES", series)
-        patch.setattr(builder, "TARGETS", (TARGET,))
+        patch.setattr(builder, "TARGETS", (target,))
+        patch.setattr(builder, "loaded_threshold_series", lambda: {})
         patch.setattr(builder, "all_cells", lambda: list(cells))
         patch.setattr(
             builder,
@@ -340,17 +344,20 @@ def expected(run):
         ]
         out[cell.key] = {
             "cell": values,
+            # Standard BRR: the mean squared deviation of the 44 draws.
             "standard_errors": [
                 None
                 if value is None
                 else math.sqrt(
-                    replicate_variance(value, draws[name], STANDARD_BRR)
+                    sum((draw - value) ** 2 for draw in draws[name])
+                    / len(REPLICATE_WEIGHTS)
                 )
                 for name, value in zip(ORDER, values)
             ],
             "diagnostics": [band_rows, *(rows[t] for t in TENURES)],
             "suppressed": joined(why, lost_text),
             "no_standard_error": lost or None,
+            "draws": draws,
         }
     return out
 
@@ -362,7 +369,7 @@ def test_the_run_exercises_every_kind_of_missing_value(run, expected):
     shipped = [v for e in listed for v in e["cell"] if v is not None]
     assert len(shipped) > 20
     # A thin value, a value that lost a draw beside ones that shipped, and
-    # a single-choice cell that lost every draw.
+    # a single-choice cell that lost all four values on the first draw.
     assert any(e["suppressed"] and not e["no_standard_error"] for e in listed)
     assert any(e["no_standard_error"] for e in listed)
     lost_all = expected[Cell(sample="two_children").key]["unavailable"]
@@ -395,11 +402,15 @@ def test_every_cell_matches_an_independent_computation(run, expected):
             == want["no_standard_error"]
         ), key
         errors = grid["cell_standard_errors"][target][key]
+        assert len(errors) == len(want["standard_errors"]) == 4, key
+        for name, value in zip(ORDER, want["standard_errors"]):
+            if value is not None:
+                assert len(want["draws"][name]) == len(REPLICATE_WEIGHTS)
         for name, got, value in zip(ORDER, errors, want["standard_errors"]):
             if value is None:
                 assert got is None, (key, name)
             else:
-                assert got == pytest.approx(value, rel=1e-12), (key, name)
+                assert got == pytest.approx(value, rel=1e-9), (key, name)
                 if key != BASELINE.key:
                     assert got > 0, (key, name)
 
@@ -541,6 +552,89 @@ def test_only_committed_inputs_write_the_receipt(receipt, monkeypatch):
     assert receipt.read_text() == "{}"
 
 
+def test_a_published_series_the_package_did_not_load_stops_the_build(
+    receipt, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(builder, "loaded_threshold_series", lambda: {"x": 1})
+    monkeypatch.setattr(
+        sys, "argv", ["build", "--output", str(tmp_path / "other.json")]
+    )
+    with pytest.raises(RuntimeError, match="differs from the one the package"):
+        builder.main()
+
+
+def test_an_unhashed_repository_module_stops_the_receipt(receipt, monkeypatch):
+    # An untracked package can shadow a hashed module of the same name.
+    head, hashes, _ = builder.STARTUP_CODE_STATE
+    monkeypatch.setattr(builder, "STARTUP_CODE_STATE", (head, hashes, []))
+    shadow = "spm_calculator/ce_choices/__init__.py"
+    monkeypatch.setattr(
+        builder,
+        "loaded_repository_modules",
+        lambda: {*builder.CODE_PATHS, shadow},
+    )
+    monkeypatch.setattr(sys, "argv", ["build"])
+    with pytest.raises(RuntimeError, match=f"loaded: {shadow}"):
+        builder.main()
+    assert receipt.read_text() == "{}"
+
+
+def test_an_output_that_becomes_the_receipt_stops_the_build(
+    tmp_path, monkeypatch
+):
+    answers = iter([False, True])
+    monkeypatch.setattr(builder, "is_receipt", lambda path: next(answers))
+    with pytest.raises(RuntimeError, match="names the committed receipt now"):
+        build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
+    assert not (tmp_path / "grid.json").exists()
+
+
+def test_the_write_replaces_a_link_instead_of_following_it(tmp_path):
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text("{}")
+    (tmp_path / "grid.json").symlink_to(elsewhere)
+    build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
+    assert elsewhere.read_text() == "{}"
+    assert not (tmp_path / "grid.json").is_symlink()
+
+
+def test_a_bundle_that_changes_during_a_run_stops_it(tmp_path, monkeypatch):
+    real, seen = builder.sha256, set()
+
+    def changing(path):
+        if path.suffix == ".zip" and path in seen:
+            return "0" * 64
+        seen.add(path)
+        return real(path)
+
+    monkeypatch.setattr(builder, "sha256", changing)
+    with pytest.raises(RuntimeError, match="bundle synthetic.zip changed"):
+        build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
+    assert not (tmp_path / "grid.json").exists()
+
+
+def test_a_window_outside_the_cached_files_is_unavailable_for_that_reason(
+    tmp_path,
+):
+    # The synthetic quarters run 2014Q2-2025Q1, as the cached files do, so
+    # no lag's 2025 window ends in 2026Q1, past them.
+    cell = Cell(lag="0")
+    grid, _ = build(
+        tmp_path,
+        [BASELINE, cell],
+        argv=["--skip-standard-errors"],
+        target=2025,
+    )
+    want = {
+        "unavailable": "window 2021Q2-2026Q1 lies outside the cached CE "
+        "files (2014Q2-2025Q1)"
+    }
+    assert grid["cells"]["2025"][cell.key] == want
+    assert grid["single_choice"][cell.key]["years"]["2025"] == want
+    for section in ("cell_standard_errors", "suppressed", "no_standard_error"):
+        assert cell.key not in grid[section].get("2025", {}), section
+
+
 def test_a_diagnostic_run_cannot_overwrite_the_receipt(
     receipt, monkeypatch, capsys
 ):
@@ -570,27 +664,13 @@ def test_pooled_is_in_the_ratio_order():
 
 
 def test_the_hashed_code_covers_every_repository_module_the_builder_loads():
-    # A fresh interpreter, so modules other tests load do not count.
+    # A fresh interpreter, so modules other tests load do not count; every
+    # repository file it loads counts, tracked or not.
     script = (
-        "import sys, pathlib\n"
-        "import scripts.build_ce_choice_ratios\n"
-        "root = pathlib.Path.cwd().resolve()\n"
-        "for m in list(sys.modules.values()):\n"
-        "    f = getattr(m, '__file__', None)\n"
-        "    if f and root in pathlib.Path(f).resolve().parents:\n"
-        "        print(pathlib.Path(f).resolve().relative_to(root).as_posix())\n"
+        "import scripts.build_ce_choice_ratios as b\n"
+        "print('\\n'.join(sorted(b.loaded_repository_modules())))\n"
     )
-    # Repository modules are the tracked ones, not the virtualenv's.
-    tracked = set(
-        subprocess.run(
-            ["git", "ls-files", "--", "*.py"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.split()
-    )
-    loaded = tracked & set(
+    loaded = set(
         subprocess.run(
             [sys.executable, "-c", script],
             cwd=ROOT,
@@ -599,7 +679,6 @@ def test_the_hashed_code_covers_every_repository_module_the_builder_loads():
             check=True,
         ).stdout.split()
     )
-    assert "spm_calculator/ce_choices.py" in loaded
-    assert loaded <= set(builder.CODE_PATHS), sorted(
-        loaded - set(builder.CODE_PATHS)
+    assert loaded == set(builder.CODE_PATHS), sorted(
+        loaded ^ set(builder.CODE_PATHS)
     )

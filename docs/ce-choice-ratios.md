@@ -88,8 +88,9 @@ missing instead of falling back to another rule:
   the rule below nulls it whenever any group is thin, and an empty group
   is.
 
-A ratio that rests on fewer than `MIN_GROUP_ROWS` interviews is null, with
-its reason under the receipt's `suppressed` key. Every threshold takes
+A ratio that rests on fewer than `MIN_GROUP_ROWS` interviews is null. In a
+listed cell its reason is under the receipt's `suppressed` key; a cell with
+no value left is unavailable, with its reason under `cells`. Every threshold takes
 1.2 × FCSUti − SU from the pooled band, so every ratio rests on the band's
 interviews, and a tenure ratio on its group's in the range it uses too.
 Under BLS's tenure rule and the rent-free rules, the pooled threshold
@@ -146,14 +147,20 @@ python scripts/build_ce_choice_ratios.py
 
 The receipt records the commit, the SHA-256 of every repository module the
 builder loads, and the SHA-256 of each input file it reads (the CPI
-series, the archived receipt and the published threshold series). The
-builder reads the code's state before those modules load, refuses to write
-the receipt unless their bytes match the commit's, under any spelling of
-the receipt's path, and stops if the code or the commit changes during the
-run. `--skip-standard-errors` drops the
-replicate runs, which take most of the time; its grid is a diagnostic, so
-it needs an `--output` other than the receipt.
+series, the archived receipt and the published threshold series), hashed
+from the bytes it parsed. The builder reads the code's state before those
+modules load. It refuses to write the receipt unless the code and inputs
+match the commit's bytes and every repository file it loaded is one it
+hashes, under any spelling of the receipt's path, and stops if the code,
+the commit or a CE bundle changes during the run. It writes through a
+staging file it renames into place. These guards catch honest mistakes
+(uncommitted edits, stale inputs, the wrong path), not a process that
+edits files and restores them during the run. `--skip-standard-errors`
+drops the replicate runs, which take most of the time; its grid is a
+diagnostic, so it needs an `--output` other than the receipt.
 
 `tests/test_build_ce_choice_ratios.py` runs the builder on synthetic
-quarters and checks every cell's ratios, nulls and standard errors against
-a fresh computation.
+quarters and checks how it assembles the grid: every cell's availability,
+ratios, nulls, reasons and standard errors against a fresh computation from
+the same estimator functions, without the builder's caches. The estimator
+itself is checked in `tests/test_ce_choices.py`.

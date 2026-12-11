@@ -13,16 +13,20 @@ For every available cell it also estimates each ratio's standard error from
 the CE's 44 balanced-repeated-replication weights, rerunning the whole
 replication (sample, CPI component weights, band and means) under each
 replicate weight for both the cell and the baseline. A ratio ships only
-with its standard error: one that rests on too few interviews, or that a
-replicate weight leaves without a threshold, is null with its reason in
-``suppressed``. Every replicate weight must leave the baseline with all four
-thresholds, or the script stops.
+with its standard error: in a listed cell, one that rests on too few
+interviews, or that a replicate weight leaves without a threshold, is null
+with its reason in ``suppressed``; a cell with no value left is unavailable,
+with its reason in ``cells``. Every replicate weight must leave the baseline
+with all four thresholds, or the script stops.
 
 It reads the cached CE Interview bundles (2014Q2-2025Q1) and the packaged
 CPI store, makes no network requests, and writes band counts and ratios,
 no CE records. Writing the committed receipt needs every repository module
 it loads, and the CPI, archived-receipt and published-threshold inputs it
-reads, committed byte for byte, and the modules unchanged for the whole run.
+reads, committed byte for byte; the modules and CE bundles unchanged for
+the whole run; and no repository file loaded that the receipt does not
+hash. These guards catch honest mistakes, not a process that edits files
+and restores them during the run.
 
 Run: uv run --no-sync python scripts/build_ce_choice_ratios.py
 """
@@ -33,6 +37,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import platform
 import subprocess
 import sys
@@ -103,7 +108,7 @@ def code_state() -> tuple[str, dict[str, str], list[str]]:
 STARTUP_CODE_STATE = code_state()
 
 from scripts.replicate_current_ce import KEEP
-from spm_calculator import ce_choices
+from spm_calculator import ce_choices, published_thresholds
 from spm_calculator.ce_choices import (
     BASELINE,
     CE_COVERAGE,
@@ -150,8 +155,9 @@ LIMITATIONS = [
     "Rent-free units (CUTENURE 5) enter only under the two rent-free tenure rules; student housing (CUTENURE 6) stays out under every rule, as in the baseline",
     "A tenure group with no units in the range it uses has no threshold, where the sealed replication's estimate_thresholds falls back to the pooled shelter mean; no value falls back to another rule",
     "Standard errors come from the CE's 44 BRR replicate weights, rerunning both a cell and the baseline under each replicate; they cover sampling error of the ratio, not the replication's approximations",
-    "A ratio resting on fewer than min_group_rows interviews is null and its reason is in suppressed: every ratio rests on the band's interviews, a tenure ratio also on its group's in the range it uses, and under own bands the pooled ratio on every group's",
-    "A ratio a replicate weight leaves without a threshold has no standard error, so it is null too, with its reason in suppressed and the first replicate that left it without one in no_standard_error; both describe cells that are lists",
+    "A ratio resting on fewer than min_group_rows interviews is null: every ratio rests on the band's interviews, a tenure ratio also on its group's in the range it uses, and under own bands the pooled ratio on every group's",
+    "A ratio a replicate weight leaves without a threshold has no standard error, so it is null too",
+    "In a listed cell, suppressed gives each null's reason and no_standard_error the first replicate that left a value without a threshold; a cell with no value left is unavailable, with its reason under cells",
     "Every replicate weight must leave the baseline with all four thresholds, since each ratio divides by them; the builder stops otherwise",
     "A cell is unavailable, with its reason under cells, when its window lies outside the cached files, its sample or band is empty, or none of its four values survives",
     "Combined effects are not products of single-choice effects, so the grid holds every combination",
@@ -257,6 +263,36 @@ def read_input(path: Path) -> tuple[bytes, str]:
     return data, hashlib.sha256(data).hexdigest()
 
 
+def loaded_threshold_series() -> dict:
+    """The threshold-series document ``get_published_thresholds`` reads.
+
+    ``published_thresholds`` parses it once, when it loads, so comparing it
+    with the hashed bytes ties the digest to the values used.
+    """
+    return published_thresholds._threshold_data()
+
+
+def loaded_repository_modules() -> set[str]:
+    """Repository files of the loaded modules, outside any virtualenv.
+
+    A file here that ``CODE_PATHS`` lacks, such as an untracked package
+    shadowing a hashed module, ran without a digest in the receipt.
+    """
+    loaded = set()
+    for module in list(sys.modules.values()):
+        name = getattr(module, "__file__", None)
+        if not name:
+            continue
+        path = Path(name).resolve()
+        if ROOT in path.parents and "site-packages" not in path.parts:
+            loaded.add(path.relative_to(ROOT).as_posix())
+    return loaded
+
+
+def unhashed_modules() -> list[str]:
+    return sorted(loaded_repository_modules() - set(CODE_PATHS))
+
+
 def no_standard_error_reason(lost: dict[str, str]) -> str:
     """'renter and pooled have no standard error (replicate 5: ...)'."""
     by_reason: dict[str, list[str]] = {}
@@ -321,14 +357,17 @@ def main() -> None:
     }
     archived_bytes, archived_sha256 = read_input(ARCHIVED_RECEIPT)
     archived = json.loads(archived_bytes)
-    # get_published_thresholds reads the packaged series itself; reading the
-    # file on both sides of every call ties the digest to what it read.
+    # get_published_thresholds answers from the document its module parsed
+    # when it loaded; it must be the one these bytes hold.
     series_bytes, series_sha256 = read_input(THRESHOLD_SERIES)
+    if json.loads(series_bytes) != loaded_threshold_series():
+        raise RuntimeError(
+            "The published threshold series on disk differs from the one "
+            "the package loaded; rebuild"
+        )
     published_by_target = {
         target: get_published_thresholds(target) for target in TARGETS
     }
-    if read_input(THRESHOLD_SERIES)[1] != series_sha256:
-        raise RuntimeError("The published threshold series changed; rebuild")
     if committed:
         # The receipt names its inputs by path at git_head, so the bytes it
         # read must be the ones committed there.
@@ -351,8 +390,13 @@ def main() -> None:
                 "The committed receipt needs its inputs committed first: "
                 + ", ".join(stale)
             )
+        if unhashed := unhashed_modules():
+            raise RuntimeError(
+                "The committed receipt cannot hash repository files the "
+                "builder loaded: " + ", ".join(unhashed)
+            )
 
-    raw, bundles, members = {}, {}, {}
+    raw, bundles, members, bundle_paths = {}, {}, {}, {}
     keep = set(KEEP) | set(REPLICATE_WEIGHTS)
     for quarter in coverage_quarters():
         frame = load_ce_quarter(
@@ -361,6 +405,7 @@ def main() -> None:
         source = frame.attrs["source"]
         bundle = Path(source["bundle_path"])
         if bundle.name not in bundles:
+            bundle_paths[bundle.name] = bundle
             bundles[bundle.name] = {
                 "sha256": sha256(bundle),
                 "url": source["url"],
@@ -620,6 +665,18 @@ def main() -> None:
         raise RuntimeError(
             "The hashed code or HEAD changed during the run; rebuild"
         )
+    for name, record in bundles.items():
+        if sha256(bundle_paths[name]) != record["sha256"]:
+            raise RuntimeError(f"CE bundle {name} changed during the run")
+    if committed and (unhashed := unhashed_modules()):
+        raise RuntimeError(
+            "The committed receipt cannot hash repository files the builder "
+            "loaded: " + ", ".join(unhashed)
+        )
+    if not committed and is_receipt(output):
+        raise RuntimeError(
+            f"{output} names the committed receipt now; give another --output"
+        )
     document = {
         "schema_version": 1,
         "generated_by": "scripts/build_ce_choice_ratios.py",
@@ -689,9 +746,13 @@ def main() -> None:
         "runtime_seconds": round(time.time() - started),
     }
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
+    # Replacing the directory entry, not writing through it, so a link
+    # placed at the destination cannot carry the write to another file.
+    staging = output.with_name(f".{output.name}.{os.getpid()}.tmp")
+    staging.write_text(
         json.dumps(document, indent=1, sort_keys=True, allow_nan=False) + "\n"
     )
+    os.replace(staging, output)
     print(
         f"Saved {output} sha256={sha256(output)} "
         f"in {time.time() - started:.0f}s",
