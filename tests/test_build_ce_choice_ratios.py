@@ -20,17 +20,25 @@ every cell matches:
 
 Further tests check that the builder stops when a replicate weight leaves
 the baseline without a threshold, that only committed code can write the
-receipt, under any spelling of its path, and that code changing during a
-run stops it.
+receipt, under any name for it, links that lead nowhere yet included, that
+code changing during a run stops it, that it compiles its modules from
+source, restarting only from its own command line, and how it writes: in
+the directory opened at the start, with the usual permissions, without
+the working directory, reporting the entry it replaced.
 """
 
 import functools
+import hashlib
+import importlib.util
 import json
+import marshal
 import math
 import os
 import re
+import stat
 import subprocess
 import sys
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -727,6 +735,7 @@ def test_a_module_loaded_during_the_run_stops_the_receipt(
     head, hashes, _ = builder.STARTUP_CODE_STATE
     code_state = (head, hashes, [])
     monkeypatch.setattr(builder, "STARTUP_CODE_STATE", code_state)
+    monkeypatch.setattr(builder, "STARTUP_READS_NO_BYTECODE", True)
     monkeypatch.setattr(builder, "code_state", lambda: code_state)
     monkeypatch.setattr(builder, "ROOT", tmp_path.resolve())
     monkeypatch.setattr(
@@ -807,7 +816,7 @@ def test_the_write_stays_in_the_directory_named_at_the_start(
 
 
 def test_a_failed_write_leaves_no_staging_file(tmp_path, monkeypatch):
-    def refuse(source, target):
+    def refuse(source, target, **_):
         raise IsADirectoryError(target)
 
     monkeypatch.setattr(builder.os, "replace", refuse)
@@ -1031,3 +1040,354 @@ def test_an_output_directory_made_at_the_start_keeps_the_write(
     )
     assert receipt.read_text() == "{}"
     assert (moved / receipt.name).exists()
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "receipt to output",
+        "receipt to output, relative",
+        "receipt to output, in another normalization",
+        "output to receipt",
+    ],
+)
+def test_a_link_to_a_missing_file_names_the_receipt(
+    receipt, tmp_path, monkeypatch, capsys, layout
+):
+    # A dangling link at the receipt's path would serve the grid written
+    # through it, and a link to a receipt not built yet names it too. APFS
+    # gives one entry its name in either Unicode normalization.
+    receipt.unlink()
+    name = "grïd.json" if "normalization" in layout else "grid.json"
+    output = tmp_path / "elsewhere" / unicodedata.normalize("NFC", name)
+    output.parent.mkdir()
+    if layout == "receipt to output":
+        receipt.symlink_to(output)
+    elif layout == "receipt to output, relative":
+        receipt.symlink_to(Path("elsewhere") / output.name)
+    elif layout == "receipt to output, in another normalization":
+        receipt.symlink_to(
+            output.with_name(unicodedata.normalize("NFD", output.name))
+        )
+    else:
+        output.symlink_to(receipt)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build",
+            "--skip-standard-errors",
+            "--cache-dir",
+            str(cache),
+            "--output",
+            str(output),
+        ],
+    )
+    with pytest.raises(SystemExit):
+        builder.main()
+    assert "--output" in capsys.readouterr().err
+    assert not receipt.exists() and not output.exists()
+
+
+@pytest.fixture
+def committed(receipt, tmp_path, monkeypatch):
+    """Treat this checkout's code and the synthetic inputs as committed."""
+    head, hashes, _ = builder.STARTUP_CODE_STATE
+    code_state = (head, hashes, [])
+    monkeypatch.setattr(builder, "STARTUP_CODE_STATE", code_state)
+    monkeypatch.setattr(builder, "STARTUP_READS_NO_BYTECODE", True)
+    monkeypatch.setattr(builder, "code_state", lambda: code_state)
+    monkeypatch.setattr(builder, "ROOT", tmp_path.resolve())
+    monkeypatch.setattr(
+        builder, "head_blob", lambda head, path: (tmp_path / path).read_bytes()
+    )
+    monkeypatch.setattr(
+        builder, "loaded_repository_modules", lambda: set(builder.CODE_PATHS)
+    )
+    return receipt
+
+
+def test_a_committed_build_that_could_read_bytecode_stops(
+    committed, tmp_path, monkeypatch
+):
+    # A run that did not restart itself, such as an import that calls
+    # main(), may run cached bytecode in place of the code it hashes.
+    monkeypatch.setattr(builder, "STARTUP_READS_NO_BYTECODE", False)
+    with pytest.raises(RuntimeError, match="compiled from its source"):
+        build(tmp_path, [BASELINE], output=committed)
+    assert committed.read_text() == "{}"
+
+
+def test_a_hard_linked_output_reports_the_receipt_it_replaced(
+    committed, tmp_path, capsys
+):
+    # The build replaces the receipt's entry; the hard link keeps the old
+    # bytes, so the success line names the receipt beside the new digest.
+    link = tmp_path / "linked.json"
+    os.link(committed, link)
+    build(tmp_path, [BASELINE], output=link)
+    saved = re.search(
+        r"^Saved (.+) sha256=([0-9a-f]{64}) ", capsys.readouterr().out, re.M
+    )
+    assert saved is not None
+    assert saved.group(1) == str(committed)
+    assert saved.group(2) == hashlib.sha256(committed.read_bytes()).hexdigest()
+    assert link.read_text() == "{}"
+
+
+def test_the_receipt_goes_to_the_directory_open_before_the_check(
+    committed, tmp_path, monkeypatch
+):
+    # The receipt's directory is opened before the check that the output
+    # names the receipt and kept through the write, so a link changed
+    # after the check cannot take the receipt elsewhere.
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    receipts = tmp_path / "receipts"
+    receipts.symlink_to(first)
+    receipt = receipts / committed.name
+    receipt.write_text("{}")
+    monkeypatch.setattr(builder, "OUTPUT", receipt)
+    real = builder.is_receipt
+
+    def check_then_retarget(directory, name):
+        answer = real(directory, name)
+        if receipts.resolve() == first.resolve():
+            receipts.unlink()
+            receipts.symlink_to(second)
+        return answer
+
+    monkeypatch.setattr(builder, "is_receipt", check_then_retarget)
+    build(tmp_path, [BASELINE], output=receipt)
+    assert "git_head" in json.loads((first / committed.name).read_text())
+    assert not (second / committed.name).exists()
+
+
+def test_renaming_the_output_directory_after_staging_keeps_the_write(
+    tmp_path, monkeypatch
+):
+    out, moved = tmp_path / "out", tmp_path / "moved"
+    real = os.replace
+
+    def rename_then_replace(source, target, **within):
+        if out.exists():
+            out.rename(moved)
+        return real(source, target, **within)
+
+    monkeypatch.setattr(builder.os, "replace", rename_then_replace)
+    build(
+        tmp_path,
+        [BASELINE],
+        argv=["--skip-standard-errors"],
+        output=out / "grid.json",
+    )
+    assert "git_head" in json.loads((moved / "grid.json").read_text())
+    assert not list(moved.glob(".grid.json*"))
+
+
+def test_the_write_does_not_use_the_working_directory(tmp_path, monkeypatch):
+    # A working directory the builder may search but not read, or could
+    # not return to, must not fail the write that ends a long run.
+    out, here = tmp_path / "out", tmp_path / "here"
+    out.mkdir()
+    here.mkdir()
+    monkeypatch.chdir(here)
+
+    def move(*_):
+        raise AssertionError("the write changed the working directory")
+
+    monkeypatch.setattr(builder.os, "fchdir", move)
+    directory = os.open(out, os.O_RDONLY | os.O_DIRECTORY)
+    here.chmod(0o311)
+    try:
+        builder.write_in(directory, "grid.json", "{}\n")
+    finally:
+        here.chmod(0o755)
+        os.close(directory)
+    assert os.listdir(out) == ["grid.json"]
+    assert (out / "grid.json").read_text() == "{}\n"
+
+
+def test_the_output_gets_the_usual_permissions(tmp_path):
+    previous = os.umask(0o022)
+    try:
+        build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE((tmp_path / "grid.json").stat().st_mode) == 0o644
+
+
+def test_a_bundle_spelled_in_another_case_is_the_one_the_loader_opens(
+    tmp_path,
+):
+    # On a case-insensitive file system the loader opens intrvw14.zip
+    # through an entry spelled INTRVW14.zip, so the build goes on.
+    entry = BUNDLE.removesuffix(".zip").upper() + ".zip"
+    (tmp_path / entry).write_bytes(b"")
+    if not (tmp_path / BUNDLE).exists():
+        pytest.skip("this file system tells names apart by case")
+    grid, _ = build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
+    assert entry in os.listdir(tmp_path)
+    assert grid["source_bundles"][BUNDLE]["sha256"] == builder.sha256(
+        tmp_path / entry
+    )
+
+
+def test_the_hashed_bundles_are_the_ones_the_loader_tries(
+    tmp_path, monkeypatch
+):
+    from spm_calculator import ce_threshold
+
+    tried = []
+
+    def missing(bundle_year, **_):
+        tried.append(bundle_year)
+        raise FileNotFoundError(bundle_year)
+
+    monkeypatch.setattr(ce_threshold, "download_ce_bundle", missing)
+    for quarter in builder.coverage_quarters():
+        tried.clear()
+        with pytest.raises(FileNotFoundError):
+            ce_threshold.load_ce_quarter(
+                *quarter, cache_dir=tmp_path, allow_download=False
+            )
+        assert tuple(tried) == builder.bundle_years(*quarter), quarter
+
+
+def test_the_builder_compiles_its_modules_from_source(tmp_path):
+    # Bytecode for a hashed module that records its source's size and
+    # modification second, as a same-size edit within that second leaves,
+    # in the cache Python is told to read.
+    source = ROOT / "spm_calculator/ce_choices.py"
+    cache = tmp_path / "pycache"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sys, "pycache_prefix", str(cache))
+        stale = Path(importlib.util.cache_from_source(str(source)))
+    info = source.stat()
+    code = compile(
+        "raise SystemExit('stale bytecode ran')", str(source), "exec"
+    )
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(
+        importlib.util.MAGIC_NUMBER
+        + (0).to_bytes(4, "little")
+        + (int(info.st_mtime) & 0xFFFFFFFF).to_bytes(4, "little")
+        + (info.st_size & 0xFFFFFFFF).to_bytes(4, "little")
+        + marshal.dumps(code)
+    )
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name != builder.FRESH_BYTECODE_CACHE
+    }
+    env |= {
+        "PYTHONPYCACHEPREFIX": str(cache),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "TMPDIR": str(scratch),
+    }
+    done = subprocess.run(
+        [sys.executable, "scripts/build_ce_choice_ratios.py", "--help"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("usage:")
+    # The restarted run removed the empty cache it read from.
+    assert not list(scratch.iterdir())
+
+
+def test_a_restarted_run_that_could_read_bytecode_stops(monkeypatch):
+    def no_restart(*_):
+        raise AssertionError("the builder restarted again")
+
+    monkeypatch.setattr(builder.os, "execv", no_restart)
+    monkeypatch.setenv(builder.FRESH_BYTECODE_CACHE, "/nonexistent")
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    with pytest.raises(SystemExit, match="can still read some"):
+        builder.restart_without_bytecode()
+
+
+SCRIPT = str(ROOT / "scripts/build_ce_choice_ratios.py")
+
+
+@pytest.mark.parametrize(
+    ("command", "arguments", "module", "restarts"),
+    [
+        (["python", SCRIPT, "--help"], ["--help"], False, True),
+        (
+            ["python", "-B", "-X", "dev", "-Wignore", "-bX", "utf8", SCRIPT],
+            [],
+            False,
+            True,
+        ),
+        (
+            ["python", "-m", "scripts.build_ce_choice_ratios", "--help"],
+            ["--help"],
+            True,
+            True,
+        ),
+        # Command lines of a host that runs the builder as __main__, which
+        # a restart would rerun.
+        (["python", "host.py", SCRIPT, "--help"], ["--help"], False, False),
+        (["python", "-c", "run()", SCRIPT], [], False, False),
+        (
+            ["python", "-m", "ipykernel_launcher", "-f", "k.json"],
+            [],
+            False,
+            False,
+        ),
+        (["python", "-X", SCRIPT], [], False, False),
+        (["python", SCRIPT, "--output", "x.json"], ["--help"], False, False),
+    ],
+)
+def test_only_the_builders_own_command_line_restarts_it(
+    monkeypatch, command, arguments, module, restarts
+):
+    monkeypatch.setattr(sys, "orig_argv", command)
+    monkeypatch.setattr(sys, "argv", [SCRIPT, *arguments])
+    if not module:
+        monkeypatch.setattr(builder, "__spec__", None)
+    assert builder.started_as_this_script() is restarts
+
+
+def test_a_program_that_runs_the_builder_is_not_restarted(tmp_path):
+    # Restarting would rerun the program's own command line: here one that
+    # hands the builder its arguments, as coverage or pdb do.
+    host = (
+        "import runpy, sys\n"
+        "print('host started', flush=True)\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in (builder.FRESH_BYTECODE_CACHE, "PYTHONPYCACHEPREFIX")
+    }
+    env |= {"PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(scratch)}
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            host,
+            "scripts/build_ce_choice_ratios.py",
+            "--help",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count("host started") == 1, done.stdout
+    assert "usage:" in done.stdout
+    assert not list(scratch.iterdir())
