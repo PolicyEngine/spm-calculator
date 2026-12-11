@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import openpyxl
@@ -158,6 +159,27 @@ PACKAGE_LEGACY_0_3 = {
 }
 
 
+# A year column label: a year, optionally "Published" or "Revised" (2019
+# only), optionally followed by a footnote number. BLS added footnote 5 to
+# the 2025 column on 2026-09-24, so the label now reads "2025 5".
+_COLUMN_LABEL = re.compile(r"(\d{4})(?: (Published|Revised))?(?: \d{1,2})?")
+
+
+def column_label(label: object) -> str:
+    """Return a workbook column label without a trailing footnote number.
+
+    ``2025 5`` becomes ``2025`` and ``2019 Revised 4`` becomes
+    ``2019 Revised``. Any other label raises, so a new header layout fails
+    loudly instead of being read as some other year.
+    """
+    text = " ".join(str(label).split())
+    match = _COLUMN_LABEL.fullmatch(text)
+    if match is None:
+        raise ValueError(f"unexpected workbook column label: {label!r}")
+    year, variant = match.groups()
+    return f"{year} {variant}" if variant else year
+
+
 def parse_workbook(path: Path) -> tuple[dict, dict]:
     """Return (published_2005_2019, revised_2019_2024) year dicts."""
     wb = openpyxl.load_workbook(path, data_only=True)
@@ -171,7 +193,7 @@ def parse_workbook(path: Path) -> tuple[dict, dict]:
     for idx, label in enumerate(header):
         if idx == 0 or label is None:
             continue
-        columns.append((idx, str(label).strip()))
+        columns.append((idx, column_label(label)))
 
     published: dict[str, dict] = {}
     revised: dict[str, dict] = {}
