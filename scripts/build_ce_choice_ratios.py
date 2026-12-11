@@ -1,0 +1,492 @@
+"""Build the grid of threshold ratios for five SPM threshold choices.
+
+For each threshold year 2019-2025 and every combination of the options in
+``spm_calculator.ce_choices`` (the number and lag of CE years, the price
+index, the estimation sample, the percentile range and the tenure rule),
+this runs the out-of-pocket CE replication and records each tenure's
+threshold, and the band-weighted pooled threshold, over the replication's
+own baseline. The baseline must reproduce the archived receipt
+``spm_calculator/data/current/ce_replication_2019_2025.json`` exactly, or
+the script stops.
+
+For the cells that change one choice it also estimates each ratio's
+standard error from the CE's 44 balanced-repeated-replication weights,
+rerunning the whole replication (sample, CPI component weights, band and
+means) under each replicate weight for both the cell and the baseline.
+
+It reads the cached CE Interview bundles (2014Q2-2025Q1) and the packaged
+CPI store, makes no network requests, and writes band counts and ratios,
+no CE records.
+
+Run: uv run --no-sync python scripts/build_ce_choice_ratios.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import platform
+import subprocess
+import sys
+import time
+import warnings
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.replicate_current_ce import KEEP
+from spm_calculator import ce_choices
+from spm_calculator.ce_choices import (
+    BASELINE,
+    CE_COVERAGE,
+    CHOICES,
+    MIN_GROUP_ROWS,
+    POOLED,
+    RENT_FREE_RECODE,
+    TARGETS,
+    Cell,
+    all_cells,
+    cell_quarters,
+    estimate,
+    expenditures_for,
+    ratios,
+    single_choice_cells,
+    thin_values,
+    window_covered,
+)
+from spm_calculator.ce_decomposition import BLS_FCSUTI_INDEX
+from spm_calculator.ce_replicates import (
+    REPLICATE_WEIGHTS,
+    STANDARD_BRR,
+    check_standard_brr,
+    replicate_variance,
+    replicate_weight_matrix,
+    reweight,
+)
+from spm_calculator.ce_threshold import TENURES, load_ce_quarter
+from spm_calculator.published_thresholds import get_published_thresholds
+
+DATA = ROOT / "spm_calculator/data/current"
+OUTPUT = DATA / "ce_choice_ratios_2019_2025.json"
+ARCHIVED_RECEIPT = DATA / "ce_replication_2019_2025.json"
+CPI_INPUT = ROOT / "spm_calculator/data/bls/cpi_annual.json"
+CODE_PATHS = (
+    "spm_calculator/ce_choices.py",
+    "spm_calculator/ce_threshold.py",
+    "spm_calculator/fcsuti_cpi.py",
+    "spm_calculator/equivalence_scale.py",
+    "spm_calculator/ce_replicates.py",
+    "scripts/build_ce_choice_ratios.py",
+)
+#: Order of the four numbers each available cell holds.
+RATIO_ORDER = (*TENURES, POOLED)
+LIMITATIONS = [
+    "Ratios come from the package's out-of-pocket replication, which sits up to about 2.8 percent from BLS's published thresholds (docs/current-ce-replication.md) and leaves out home internet and BLS's in-kind benefit imputations; a ratio measures that replication's response to a choice, not BLS's",
+    "The replication deflates each interview with the annual average of its collection year and allocates 80 percent of the combined GROCER summary to food on redesigned files, where BLS's treatment is quarterly and its allocation is to UCC 790210 alone",
+    "The baseline price index is the replication's CE-weighted composite of CPI-U components, which stands in for BLS's FCSUti CPI-U; price_index_diagnostic reports the baseline under BLS's posted FCSUti index",
+    "The cached CE files run from 2014Q2 to 2025Q1, so a two-year lag with five years is unavailable for 2019 and no lag is unavailable for 2025",
+    "The all-units sample takes its CPI component weights from the units with children, as compute_fcsuti_weights_from_ce does, and counts every member of a childless unit as an adult",
+    "Rent-free units (CUTENURE 5) enter only under the two rent-free tenure rules; student housing (CUTENURE 6) stays out under every rule, as in the baseline",
+    "A cell with no units in its percentile range, or with a tenure group that has no units in the range it uses, is unavailable; no cell falls back to another rule",
+    "Standard errors come from the CE's 44 BRR replicate weights, rerunning both a cell and the baseline under each replicate; they cover sampling error of the ratio, not the replication's approximations",
+    "A ratio resting on fewer than min_group_rows interviews is null and its reason is in suppressed: a tenure ratio rests on its group's interviews in the range it uses, and the pooled ratio on the band's, or under own bands on every group's too",
+    "Combined effects are not products of single-choice effects, so the grid holds every combination",
+]
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def coverage_quarters() -> list[tuple]:
+    first, last = CE_COVERAGE
+    return [
+        (year, quarter)
+        for year in range(first[0], last[0] + 1)
+        for quarter in (1, 2, 3, 4)
+        if first <= (year, quarter) <= last
+    ]
+
+
+def normalization_key(cell: Cell) -> tuple:
+    """The options that set a cell's sample frame."""
+    tenure = cell.tenure if cell.tenure in RENT_FREE_RECODE else "bls"
+    return (cell.years, cell.lag, cell.sample, tenure, cell.price_index)
+
+
+class Grid:
+    """Window frames, expenditures and estimates for one replicate weight.
+
+    ``replicate`` None uses the full-sample weight ``FINLWT21``.
+    """
+
+    def __init__(self, raw: dict, cpi: dict, replicate=None):
+        self.raw, self.cpi, self.replicate = raw, cpi, replicate
+        self.windows, self.frames = {}, {}
+
+    def window(self, target: int, cell: Cell):
+        quarters = tuple(cell_quarters(target, cell))
+        if not window_covered(quarters):
+            return None
+        if quarters not in self.windows:
+            frame = pd.concat(
+                [self.raw[q] for q in quarters], ignore_index=True
+            )
+            if self.replicate is not None:
+                frame = reweight(
+                    frame, replicate_weight_matrix(frame)[:, self.replicate]
+                ).reset_index(drop=True)
+            self.windows[quarters] = frame[
+                [c for c in frame.columns if c in KEEP]
+            ]
+        return self.windows[quarters]
+
+    def estimate(self, target: int, cell: Cell):
+        ce = self.window(target, cell)
+        if ce is None:
+            return None
+        key = (target, *normalization_key(cell))
+        if key not in self.frames:
+            self.frames[key] = expenditures_for(ce, target, cell, self.cpi)
+        frame, _ = self.frames[key]
+        return estimate(frame, band=cell.band, tenure=cell.tenure)
+
+    def clear(self):
+        self.windows.clear()
+        self.frames.clear()
+
+
+def unavailable_reason(target: int, cell: Cell, result) -> str | None:
+    if result is None:
+        quarters = cell_quarters(target, cell)
+        return (
+            f"window {quarters[0][0]}Q{quarters[0][1]}-"
+            f"{quarters[-1][0]}Q{quarters[-1][1]} lies outside the cached "
+            f"CE files ({CE_COVERAGE[0][0]}Q{CE_COVERAGE[0][1]}-"
+            f"{CE_COVERAGE[1][0]}Q{CE_COVERAGE[1][1]})"
+        )
+    return result.unavailable
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=Path.home() / ".cache/spm-calculator/ce-pumd",
+    )
+    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument(
+        "--skip-standard-errors",
+        action="store_true",
+        help="Leave out the replicate-weight standard errors (diagnostic)",
+    )
+    args = parser.parse_args()
+    started = time.time()
+    as_of = datetime.now(timezone.utc).date().isoformat()
+    warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
+
+    cpi_document = json.loads(CPI_INPUT.read_text())
+    cpi = {
+        sid: pd.Series({int(year): value for year, value in values.items()})
+        for sid, values in cpi_document["series"].items()
+    }
+    archived = json.loads(ARCHIVED_RECEIPT.read_text())
+
+    raw, bundles, members = {}, {}, {}
+    keep = set(KEEP) | set(REPLICATE_WEIGHTS)
+    for quarter in coverage_quarters():
+        frame = load_ce_quarter(
+            *quarter, cache_dir=args.cache_dir, allow_download=False
+        )
+        source = frame.attrs["source"]
+        bundle = Path(source["bundle_path"])
+        if bundle.name not in bundles:
+            bundles[bundle.name] = {
+                "sha256": sha256(bundle),
+                "url": source["url"],
+                "size_bytes": bundle.stat().st_size,
+            }
+        with zipfile.ZipFile(bundle) as archive:
+            member_sha = hashlib.sha256(
+                archive.read(source["member"])
+            ).hexdigest()
+        members[f"{quarter[0]}Q{quarter[1]}"] = {
+            "bundle": bundle.name,
+            "member": source["member"],
+            "sha256": member_sha,
+            "rows": len(frame),
+        }
+        raw[quarter] = frame[[c for c in frame.columns if c in keep]].copy()
+        raw[quarter].attrs = {}
+        check_standard_brr(replicate_weight_matrix(raw[quarter]))
+    print(f"Loaded {len(raw)} CE quarters", flush=True)
+
+    full = Grid(raw, cpi)
+    cells = all_cells()
+    if cells[0] != BASELINE:
+        raise RuntimeError("The grid must list the baseline first")
+    grid, diagnostics, baseline_record = {}, {}, {}
+    suppressed = {str(target): {} for target in TARGETS}
+    for target in TARGETS:
+        base = full.estimate(target, BASELINE)
+        expected = archived["results"][str(target)]["variants"][
+            "exclude_unresolved"
+        ]
+        if base is None or base.unavailable:
+            raise RuntimeError(f"{target}: baseline unavailable")
+        for tenure in TENURES:
+            if base.thresholds[tenure] != expected["thresholds"][tenure]:
+                raise RuntimeError(
+                    f"{target}: baseline {tenure} differs from the "
+                    "archived receipt"
+                )
+        if (
+            base.diagnostics["band_rows"]
+            != expected["estimation"]["band_rows"]
+        ):
+            raise RuntimeError(f"{target}: baseline band rows changed")
+        published = get_published_thresholds(target)
+        baseline_record[str(target)] = {
+            "thresholds": base.thresholds,
+            "band_rows": base.diagnostics["band_rows"],
+            "tenure_mix": base.diagnostics["tenure_mix"],
+            "archived_receipt_match": True,
+            "published": published,
+            "gap_percent_from_published": {
+                t: 100 * (base.thresholds[t] / published[t] - 1)
+                for t in TENURES
+            },
+        }
+        year_cells, year_diagnostics = {}, {}
+        for cell in cells:
+            result = full.estimate(target, cell)
+            reason = unavailable_reason(target, cell, result)
+            if reason is not None:
+                year_cells[cell.key] = {"unavailable": reason}
+                continue
+            ratio = ratios(result, base)
+            groups = result.diagnostics["tenures"]
+            band_rows = result.diagnostics["band_rows"]
+            year_diagnostics[cell.key] = [
+                band_rows,
+                *(groups[t]["rows"] for t in TENURES),
+            ]
+            thin, why = thin_values(
+                cell.tenure,
+                band_rows,
+                {t: groups[t]["rows"] for t in TENURES},
+            )
+            if thin >= set(RATIO_ORDER):
+                year_cells[cell.key] = {"unavailable": why}
+                continue
+            year_cells[cell.key] = [
+                None if k in thin else ratio[k] for k in RATIO_ORDER
+            ]
+            if why is not None:
+                suppressed[str(target)][cell.key] = why
+        if year_cells[BASELINE.key] != [1.0] * len(RATIO_ORDER):
+            raise RuntimeError(f"{target}: baseline ratio is not exactly 1")
+        grid[str(target)] = year_cells
+        diagnostics[str(target)] = year_diagnostics
+        full.clear()
+        available = sum(isinstance(v, list) for v in year_cells.values())
+        print(
+            f"{target}: {available} of {len(cells)} cells available "
+            f"({time.time() - started:.0f}s)",
+            flush=True,
+        )
+
+    # BLS's posted FCSUti index in place of the composite, baseline only.
+    bls_index = pd.Series(
+        {year: float(level) for year, level in BLS_FCSUTI_INDEX.items()}
+    )
+    bls_cpi = {sid: bls_index for sid in cpi}
+    bls_grid = Grid(raw, bls_cpi)
+    price_index_diagnostic = {}
+    for target in TARGETS:
+        base = full.estimate(target, BASELINE)
+        posted = bls_grid.estimate(target, BASELINE)
+        price_index_diagnostic[str(target)] = ratios(posted, base)
+        full.clear()
+        bls_grid.clear()
+
+    standard_errors = {str(target): {} for target in TARGETS}
+    if not args.skip_standard_errors:
+        draws = {
+            (str(target), key): []
+            for target in TARGETS
+            for key, entry in grid[str(target)].items()
+            if isinstance(entry, list)
+        }
+        failed = {}
+        for replicate in range(len(REPLICATE_WEIGHTS)):
+            replicate_grid = Grid(raw, cpi, replicate)
+            for target in TARGETS:
+                base = replicate_grid.estimate(target, BASELINE)
+                if base is None or base.unavailable:
+                    raise RuntimeError(
+                        f"{target}: replicate {replicate + 1} baseline "
+                        "unavailable"
+                    )
+                for cell in cells:
+                    key = (str(target), cell.key)
+                    if key not in draws or key in failed:
+                        continue
+                    result = replicate_grid.estimate(target, cell)
+                    if result is None or result.unavailable:
+                        failed[key] = (
+                            f"replicate {replicate + 1}: "
+                            f"{result.unavailable if result else 'window'}"
+                        )
+                        continue
+                    draws[key].append(ratios(result, base))
+                replicate_grid.clear()
+            print(
+                f"Replicate {replicate + 1}/{len(REPLICATE_WEIGHTS)} "
+                f"({time.time() - started:.0f}s)",
+                flush=True,
+            )
+        for (target, key), values in draws.items():
+            if (target, key) in failed:
+                # No ratio ships without its standard error.
+                grid[target][key] = {
+                    "unavailable": (
+                        "no standard error: " + failed[(target, key)]
+                    )
+                }
+                suppressed[target].pop(key, None)
+                continue
+            entry = dict(zip(RATIO_ORDER, grid[target][key]))
+            standard_errors[target][key] = [
+                None
+                if entry[k] is None
+                else math.sqrt(
+                    replicate_variance(
+                        entry[k], [draw[k] for draw in values], STANDARD_BRR
+                    )
+                )
+                for k in RATIO_ORDER
+            ]
+
+    # Single-choice records, built after the standard errors so a cell a
+    # replicate failure made unavailable reads that way here too.
+    single = {}
+    for cell in single_choice_cells():
+        years = {}
+        for target in map(str, TARGETS):
+            entry = grid[target][cell.key]
+            if isinstance(entry, dict):
+                years[target] = {"unavailable": entry["unavailable"]}
+                continue
+            record = {
+                "ratios": dict(zip(RATIO_ORDER, entry)),
+                "band_rows": diagnostics[target][cell.key][0],
+                "group_rows": dict(
+                    zip(TENURES, diagnostics[target][cell.key][1:])
+                ),
+            }
+            se = standard_errors[target].get(cell.key)
+            if se is not None:
+                record["standard_errors"] = dict(zip(RATIO_ORDER, se))
+            if cell.key in suppressed[target]:
+                record["suppressed"] = suppressed[target][cell.key]
+            years[target] = record
+        single[cell.key] = {
+            "changed": cell.changed[0],
+            "option": getattr(cell, cell.changed[0]),
+            "years": years,
+        }
+
+    git_head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    document = {
+        "schema_version": 1,
+        "generated_by": "scripts/build_ce_choice_ratios.py",
+        "generated_on": as_of,
+        "git_head": git_head,
+        "classification": "research_sensitivity_ratios",
+        "method": (
+            "Each cell's ratio is the out-of-pocket CE replication's "
+            "threshold under that cell's options over its threshold under "
+            "the baseline options, for the same threshold year and tenure; "
+            "the pooled ratio does the same for the band-weighted mean of "
+            "the three tenure thresholds. A consumer multiplies BLS's "
+            "published threshold by the ratio, so the baseline cell, whose "
+            "ratio is exactly 1, reproduces BLS."
+        ),
+        "code_sha256": {path: sha256(ROOT / path) for path in CODE_PATHS},
+        "runtime": {
+            "python": platform.python_version(),
+            "numpy": np.__version__,
+            "pandas": pd.__version__,
+        },
+        "cpi_input": {
+            "path": "spm_calculator/data/bls/cpi_annual.json",
+            "sha256": sha256(CPI_INPUT),
+        },
+        "archived_receipt": {
+            "path": "spm_calculator/data/current/ce_replication_2019_2025.json",
+            "sha256": sha256(ARCHIVED_RECEIPT),
+        },
+        "source_bundles": bundles,
+        "source_quarters": members,
+        "targets": list(TARGETS),
+        "choices": [
+            {
+                "key": choice.key,
+                "label": choice.label,
+                "default": choice.default,
+                "options": [
+                    {"value": option.value, "label": option.label}
+                    for option in choice.options
+                ],
+            }
+            for choice in CHOICES
+        ],
+        "key_order": [choice.key for choice in CHOICES],
+        "ratio_order": list(RATIO_ORDER),
+        "diagnostic_order": ["band_rows", *TENURES],
+        "baseline_key": BASELINE.key,
+        "baseline": baseline_record,
+        "cells": grid,
+        "cell_diagnostics": diagnostics,
+        "cell_standard_errors": standard_errors,
+        "min_group_rows": MIN_GROUP_ROWS,
+        "suppressed": suppressed,
+        "single_choice": single,
+        "price_index_diagnostic": {
+            "note": "Baseline thresholds deflated by BLS's posted FCSUti CPI-U (spm_calculator.ce_decomposition.BLS_FCSUTI_INDEX) over the baseline deflated by the replication's composite; not a grid option",
+            "ratios": price_index_diagnostic,
+        },
+        "limitations": LIMITATIONS,
+        "module": ce_choices.__name__,
+        "runtime_seconds": round(time.time() - started),
+    }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(document, indent=1, sort_keys=True, allow_nan=False) + "\n"
+    )
+    print(
+        f"Saved {args.output} sha256={sha256(args.output)} "
+        f"in {time.time() - started:.0f}s",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    main()

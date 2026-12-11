@@ -14,6 +14,7 @@ chapters:
   - file: bls-2026-correction
   - file: spm-releases
   - file: current-ce-replication
+  - file: ce-choice-ratios
   - file: ce-inkind-imputation
   - file: ce-inkind-export
   - file: rolling-forecasts
