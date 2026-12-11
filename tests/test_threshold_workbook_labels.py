@@ -21,6 +21,7 @@ from scripts.build_threshold_series import (
     ("label", "expected"),
     [
         (2018, "2018"),
+        (2018.0, "2018"),
         ("2024", "2024"),
         ("2025 5", "2025"),
         (" 2025  5 ", "2025"),
@@ -35,7 +36,18 @@ def test_column_label_drops_a_trailing_footnote_number(label, expected):
 
 @pytest.mark.parametrize(
     "label",
-    ["2025a", "2025-5", "2025 123", "2025 Preliminary", "25", "Total"],
+    [
+        "2025a",
+        "2025-5",
+        "2025 123",
+        "2025 Preliminary",
+        "25",
+        "Total",
+        2018.5,
+        "2024 Revised",
+        "2024 Revised 4",
+        "2020 Published",
+    ],
 )
 def test_column_label_rejects_any_other_header(label):
     with pytest.raises(ValueError, match="unexpected workbook column label"):
@@ -83,5 +95,25 @@ def test_parse_workbook_fails_loudly_on_an_unknown_column(tmp_path):
         tmp_path / "thresholds.xlsx", ["2024", "2025 Preliminary"]
     )
 
-    with pytest.raises(ValueError, match="2025 Preliminary"):
+    with pytest.raises(
+        ValueError,
+        match="unexpected workbook column label: '2025 Preliminary'",
+    ):
+        parse_workbook(path)
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ["2024", "2025 5", "2025"],
+        ["2025", "2025 5"],
+        ["2018", "2019", "2019 Revised"],
+        ["2019 Published", "2019 Revised", "2019 Revised 4"],
+    ],
+)
+def test_parse_workbook_rejects_two_columns_for_one_year(tmp_path, labels):
+    """A stale column beside a changed one must not hide the change."""
+    path = _workbook(tmp_path / "thresholds.xlsx", labels)
+
+    with pytest.raises(ValueError, match="both hold the revised"):
         parse_workbook(path)
