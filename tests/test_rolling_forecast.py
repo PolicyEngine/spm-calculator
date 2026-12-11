@@ -2,6 +2,7 @@
 
 import copy
 import copyreg
+import gc
 import hashlib
 import json
 import os
@@ -418,6 +419,88 @@ def test_copy_returns_the_forecast_being_copied():
     assert pickle.loads(pickle.dumps(second)) is second
 
 
+def test_copies_of_live_forecasts_take_no_lock():
+    projection = unique_forecast("lock-free")
+    payload = pickle.dumps(projection)
+    held, release, done = (threading.Event() for _ in range(3))
+    results = []
+
+    def hold():
+        with forecast_copy._REBUILD_LOCK:
+            held.set()
+            release.wait(10)
+
+    def copy_all():
+        results.extend(
+            [
+                copy.copy(projection),
+                copy.deepcopy(projection),
+                pickle.loads(payload),
+                pickle.loads(pickle.dumps(projection)),
+            ]
+        )
+        done.set()
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    held.wait(10)
+    worker = threading.Thread(target=copy_all, daemon=True)
+    worker.start()
+    finished = done.wait(5)
+    release.set()
+    holder.join()
+    worker.join(10)
+    assert finished, "a copy of a live forecast waited for the rebuild lock"
+    assert all(result is projection for result in results)
+
+
+def test_cache_holds_forecasts_weakly():
+    projection = unique_forecast("weak")
+    digest = projection.content_sha256
+    copy.deepcopy(projection)
+    assert forecast_copy._LIVE.get(digest) is projection
+    del projection
+    gc.collect()
+    assert forecast_copy._LIVE.get(digest) is None
+
+
+def test_a_worker_parses_a_repeated_forecast_once(
+    monkeypatch, no_live_forecasts
+):
+    payload = pickle.dumps(unique_forecast("worker"))
+    no_live_forecasts()
+    calls = []
+    from_dict = SPMForecast.from_dict.__func__
+
+    def counting_from_dict(cls, document, **kwargs):
+        calls.append(cls)
+        return from_dict(cls, document, **kwargs)
+
+    monkeypatch.setattr(
+        SPMForecast, "from_dict", classmethod(counting_from_dict)
+    )
+    for _ in range(3):
+        task = pickle.loads(payload)
+        assert task.forecast_id == "synthetic-forecast-worker"
+        del task
+        gc.collect()
+    assert len(calls) == 1
+
+
+def test_cache_returns_only_exact_spm_forecasts(monkeypatch):
+    class OptIn(SPMForecast):
+        pass
+
+    # A subclass author who reuses the base reducer still gets base
+    # forecasts back from base payloads.
+    monkeypatch.setitem(copyreg.dispatch_table, OptIn, forecast_copy._reduce)
+    document = unique_document("opt-in")
+    payload = pickle.dumps(SPMForecast.from_dict(document))
+    opted = OptIn.from_dict(document)
+    assert type(copy.deepcopy(opted)) is SPMForecast
+    assert type(pickle.loads(payload)) is SPMForecast
+
+
 def test_deepcopy_container_reuses_forecast():
     projection = unique_forecast("container")
     container = {"forecast": projection}
@@ -649,14 +732,22 @@ import spm_calculator.policyengine_adapter as adapter
 
 check(SPMForecast not in copyreg.dispatch_table, "adapter import registered")
 forecast = SPMForecast.from_dict(json.loads(open(sys.argv[1]).read()))
-for bad in ({"forecast": object()}, {"forecast": forecast, "geography_kind": "x"}):
+rejected = (
+    {"forecast": object()},
+    {"forecast": forecast, "scenario": "no-such-scenario"},
+    {"forecast": forecast, "geography_kind": "x"},
+    {"forecast": forecast, "geography_kind": "metro"},
+    {"forecast": forecast, "geography_id": "A"},
+    {"forecast": forecast, "county_vintage": ""},
+)
+for bad in rejected:
     try:
         adapter.PolicyEngineSPMProvider(**bad)
     except (TypeError, ValueError):
         pass
     else:
         raise SystemExit(f"accepted {bad}")
-    check(SPMForecast not in copyreg.dispatch_table, "rejected call registered")
+    check(SPMForecast not in copyreg.dispatch_table, f"{bad} registered")
 provider = adapter.PolicyEngineSPMProvider(forecast, scenario="zero_real")
 check(SPMForecast in copyreg.dispatch_table, "provider did not register")
 check(copy.deepcopy(provider).forecast is forecast, "deepcopy rebuilt")
@@ -712,14 +803,17 @@ def hold():
 thread = threading.Thread(target=hold)
 thread.start()
 held.wait()
+lock = forecast_copy._REBUILD_LOCK
 pid = os.fork()
 if pid == 0:
     signal.alarm(10)
     forecast_copy._LIVE.clear()
     os._exit(0 if pickle.loads(payload) == forecast else 3)
 _, status = os.waitpid(pid, 0)
+parent_lock = forecast_copy._REBUILD_LOCK
 release.set()
 thread.join()
+check(parent_lock is lock, "fork replaced the parent's lock")
 check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0,
       f"child status {status}")
 """,
