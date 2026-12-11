@@ -6,24 +6,30 @@ Invariants (``spm_calculator.ce_choices`` and
 1. The baseline window is BLS's: five years and a one-year lag give
    ``bls_quarter_window``.
 2. ``estimate`` at the baseline band and tenure rule returns
-   ``estimate_thresholds``' thresholds bit for bit, on frames with empty
-   tenures and tiny samples too, and its pooled threshold is the
-   band-weighted mean of the three.
+   ``estimate_thresholds``' thresholds bit for bit, on tiny samples too,
+   except that a tenure group with no units in the band has no threshold
+   where ``estimate_thresholds`` falls back to the pooled mean; its pooled
+   threshold is the band-weighted mean of the others.
 3. ``normalize_sample`` at the baseline is ``normalize_ce_sample``; the
    other samples hold exactly the units their definitions name.
 4. The CPI-U option deflates every unit by the all-items CPI-U ratio.
 5. ``own_band`` ranks each tenure group on its own; a frame with one
    tenure gives that group the pooled band.
-6. A cell with an empty band or tenure group is unavailable.
+6. An empty sample, band or set of thresholds leaves a cell unavailable;
+   an empty tenure group leaves only its own threshold, and under own
+   bands the pooled one when the group is in the band, without a value.
 7. The committed grid comes from this code, lists every cell for every
    year, gives the baseline a ratio of exactly 1 and reproduces the
-   archived receipt, and marks a cell unavailable only for the reasons the
-   builder names.
+   archived receipt, nulls a value exactly when it is thin or lacks a
+   replicate draw, and marks a cell unavailable only for the reasons the
+   builder names. ``tests/test_build_ce_choice_ratios.py`` checks the
+   builder's cells and standard errors against a fresh computation.
 """
 
 import hashlib
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -175,20 +181,26 @@ def test_baseline_estimate_is_estimate_thresholds_bit_for_bit(
     frame = expenditures(ce_frame(seed, n, tenures=tenures))
     expected, diagnostics = estimate_thresholds(frame)
     ours = estimate(frame)
-    fallback = diagnostics["band_fallback"] or any(
-        t["pooled_fallback"] for t in diagnostics["tenures"].values()
-    )
-    if fallback:
+    if diagnostics["band_fallback"]:
         assert ours.unavailable
         return
     assert ours.unavailable is None
     for tenure in TENURES:
-        assert ours.thresholds[tenure] == expected[tenure]
+        if diagnostics["tenures"][tenure]["pooled_fallback"]:
+            assert ours.thresholds[tenure] is None
+            assert ours.diagnostics["tenure_mix"][tenure] == 0
+        else:
+            assert ours.thresholds[tenure] == expected[tenure]
     assert ours.diagnostics["band_rows"] == diagnostics["band_rows"]
     mix = ours.diagnostics["tenure_mix"]
     assert sum(mix.values()) == pytest.approx(1.0, abs=1e-12)
     assert ours.thresholds[POOLED] == pytest.approx(
-        sum(mix[t] * ours.thresholds[t] for t in TENURES), rel=1e-12
+        sum(
+            mix[t] * ours.thresholds[t]
+            for t in TENURES
+            if ours.thresholds[t] is not None
+        ),
+        rel=1e-12,
     )
 
 
@@ -340,11 +352,104 @@ def test_price_series_rejects_an_unknown_index():
 
 
 @pytest.mark.parametrize("seed", range(6))
-def test_a_missing_tenure_group_leaves_every_rule_unavailable(seed):
+def test_a_missing_tenure_group_has_no_threshold(seed):
     frame = expenditures(ce_frame(seed, 150, tenures=(4,)))
     for rule in ("pooled_band", "own_band"):
         result = estimate(frame, tenure=rule)
-        assert result.unavailable and result.thresholds is None
+        assert result.unavailable is None
+        assert result.thresholds["owner_with_mortgage"] is None
+        assert result.thresholds["owner_without_mortgage"] is None
+        # Renters hold the whole band, so the pooled threshold is theirs.
+        assert result.thresholds[POOLED] == pytest.approx(
+            result.thresholds["renter"], rel=1e-12
+        )
+        assert result.thresholds[POOLED] == pytest.approx(
+            ce_choices.MEDIAN_SHARE * 1.2 * result.diagnostics["fcsuti_mean"],
+            rel=1e-9,
+        )
+
+
+def own_band_frame(group_values: dict, su_scale: dict) -> pd.DataFrame:
+    """Normalized rows: each group's FCSUti values, SU = scale * FCSUti."""
+    rows = [
+        {
+            "fcsuti_2a2c": float(value),
+            "su_2a2c": su_scale[group] * float(value),
+            "ce_weight": 1.0,
+            "tenure_type": group,
+        }
+        for group, values in group_values.items()
+        for value in values
+    ]
+    return pd.DataFrame(rows)
+
+
+def test_own_band_thresholds_use_each_groups_own_range():
+    values = {
+        "renter": np.arange(1, 101) * 100.0,
+        "owner_with_mortgage": 5_000 + np.arange(1, 101) * 150.0,
+        "owner_without_mortgage": 2_000 + np.arange(1, 101) * 80.0,
+    }
+    scale = {
+        "renter": 0.5,
+        "owner_with_mortgage": 0.4,
+        "owner_without_mortgage": 0.2,
+    }
+    frame = own_band_frame(values, scale)
+    result = estimate(frame, tenure="own_band")
+    pooled = estimate(frame)
+    m = ce_choices.MEDIAN_SHARE
+    lower, upper = BAND_LIMITS[BASELINE.band]
+    f_e = pooled.diagnostics["fcsuti_mean"]
+    su_e = pooled.diagnostics["su_mean"]
+    assert result.diagnostics["fcsuti_mean"] == f_e
+    for group, group_values in values.items():
+        # Equal weights: the midpoint CDF of the i-th of n is (i - 0.5) / n.
+        cdf = (np.arange(1, len(group_values) + 1) - 0.5) / len(group_values)
+        own = group_values[(cdf >= lower) & (cdf <= upper)]
+        assert result.diagnostics["tenures"][group]["rows"] == len(own)
+        expected = m * (1.2 * f_e - su_e + scale[group] * own.mean())
+        assert result.thresholds[group] == pytest.approx(expected, rel=1e-12)
+        # The pooled band holds a different slice of the group.
+        assert (
+            result.thresholds[group]
+            != pytest.approx(pooled.thresholds[group], rel=1e-6)
+            or pooled.thresholds[group] is None
+        )
+    mix = result.diagnostics["tenure_mix"]
+    assert mix == pooled.diagnostics["tenure_mix"]
+    assert result.thresholds[POOLED] == pytest.approx(
+        sum(mix[g] * result.thresholds[g] for g in TENURES if mix[g] > 0),
+        rel=1e-12,
+    )
+
+
+def test_own_band_pooled_needs_every_group_in_the_band():
+    # Two equal-weight owners without a mortgage sit at CDF 0.25 and 0.75,
+    # so their own 47-53 range is empty.
+    values = {
+        "renter": np.arange(1, 101) * 100.0,
+        "owner_with_mortgage": np.arange(1, 101) * 100.0 + 50.0,
+        "owner_without_mortgage": np.array([4_900.0, 5_100.0]),
+    }
+    scale = dict.fromkeys(values, 0.3)
+    result = estimate(own_band_frame(values, scale), tenure="own_band")
+    assert result.unavailable is None
+    assert result.thresholds["owner_without_mortgage"] is None
+    assert (
+        result.diagnostics["tenures"]["owner_without_mortgage"][
+            "pooled_band_rows"
+        ]
+        > 0
+    )
+    assert result.thresholds[POOLED] is None
+    assert result.thresholds["renter"] is not None
+    # Outside the pooled band, the same empty group adds nothing.
+    values["owner_without_mortgage"] = np.array([10.0, 20_000.0])
+    result = estimate(own_band_frame(values, scale), tenure="own_band")
+    assert result.thresholds["owner_without_mortgage"] is None
+    assert result.diagnostics["tenure_mix"]["owner_without_mortgage"] == 0
+    assert result.thresholds[POOLED] is not None
 
 
 def test_own_band_ranks_each_group_on_its_own():
@@ -358,15 +463,52 @@ def test_own_band_ranks_each_group_on_its_own():
         assert own.diagnostics["tenures"][group]["rows"] == rows
 
 
-def test_empty_groups_and_bands_are_unavailable():
+def test_empty_groups_null_their_ratios_and_empty_bands_are_unavailable():
     frame = expenditures(ce_frame(5, 200, tenures=(1, 4)))
     result = estimate(frame)
-    assert result.unavailable and "owner_without_mortgage" in (
-        result.unavailable
-    )
-    assert result.thresholds is None
+    assert result.unavailable is None
+    assert result.thresholds["owner_without_mortgage"] is None
+    ratio = ratios(result, estimate(expenditures(ce_frame(5, 200))))
+    assert ratio["owner_without_mortgage"] is None
+    assert all(ratio[k] > 0 for k in ("renter", "owner_with_mortgage"))
+    assert ratio[POOLED] > 0
+    with pytest.raises(ValueError, match="lacks a threshold"):
+        ratios(estimate(frame), result)
+    # Two equal weights sit at CDF 0.25 and 0.75: no row in 47-53.
+    pair = own_band_frame({"renter": np.array([1.0, 2.0])}, {"renter": 0.3})
+    empty = estimate(pair)
+    assert empty.unavailable == "no units in the percentile range"
     with pytest.raises(ValueError, match="unavailable"):
-        ratios(result, estimate(expenditures(ce_frame(5, 200))))
+        ratios(empty, estimate(expenditures(ce_frame(5, 200))))
+    assert estimate(pair.iloc[0:0]).unavailable == "no units in the sample"
+    # Under own bands every group can miss its own range.
+    pairs = own_band_frame(
+        {g: np.array([1.0, 2.0]) for g in TENURES}, dict.fromkeys(TENURES, 1)
+    )
+    assert estimate(pairs, band="40_60").unavailable is None
+    assert estimate(pairs, band="47_53", tenure="own_band").unavailable
+
+
+def test_an_empty_selection_is_an_unavailable_cell():
+    frame = ce_frame(3, 60)
+    frame["PERSLT18"] = np.where(frame["PERSLT18"] == 2, 1, frame["PERSLT18"])
+    cell = Cell(sample="two_children")
+    out, record = expenditures_for(frame, 2023, cell, cpi())
+    assert out.empty
+    assert estimate(out).unavailable == "no units in the sample"
+    # Exclusions that leave nothing are unavailable too; bad records raise.
+    student = ce_frame(3, 40, tenures=(6,))
+    out, _ = expenditures_for(student, 2023, BASELINE, cpi())
+    assert out.empty
+    childless = ce_frame(3, 40, childless=True)
+    childless["PERSLT18"] = 0
+    childless["FAM_SIZE"] = childless["FAM_SIZE"].clip(lower=1)
+    out, _ = expenditures_for(childless, 2023, Cell(sample="all_units"), cpi())
+    assert out.empty
+    bad = ce_frame(3, 40)
+    bad.loc[bad.index[bad["PERSLT18"] == 2][0], "FAM_SIZE"] = 0
+    with pytest.raises(ValueError, match="Malformed"):
+        expenditures_for(bad, 2023, Cell(sample="two_children"), cpi())
 
 
 def test_cells_and_keys():
@@ -409,7 +551,8 @@ def test_thin_values_name_ratios_on_too_few_interviews():
     thin, _ = thin_values("own_band", 139, rows)
     assert thin == {"owner_without_mortgage", POOLED}
     thin, why = thin_values("rent_free_owners", 25, {**rows, "renter": 9})
-    assert thin == {"renter", "owner_without_mortgage", POOLED}
+    # A thin band thins every ratio, since each takes 1.2 FCSUti - SU there.
+    assert thin == {*TENURES, POOLED}
     assert why == (
         "renter rests on 9 interviews; owner_without_mortgage rests on 19 "
         "interviews; the band rests on 25 interviews (fewer than 30)"
@@ -476,10 +619,22 @@ def test_baseline_reproduces_the_archived_receipt(grid):
             )
 
 
+UNAVAILABLE_REASONS = (
+    "outside the cached CE files",
+    "no units in the sample",
+    "no units in the percentile range",
+    "no tenure group has units in the range it uses",
+    "(fewer than",
+    "no standard error",
+)
+
+
 def test_cells_are_finite_or_unavailable_for_a_named_reason(grid):
+    assert set(grid["no_standard_error"]) == set(grid["cells"])
     for target, cells in grid["cells"].items():
         diagnostics = grid["cell_diagnostics"][target]
         errors = grid["cell_standard_errors"][target]
+        lost_draws = grid["no_standard_error"][target]
         for key, entry in cells.items():
             cell = Cell.from_key(key)
             covered = window_covered(
@@ -487,32 +642,40 @@ def test_cells_are_finite_or_unavailable_for_a_named_reason(grid):
             )
             if isinstance(entry, dict):
                 reason = entry["unavailable"]
-                assert reason
                 assert key not in grid["suppressed"][target]
+                assert key not in lost_draws and key not in errors
                 if not covered:
                     assert "outside the cached CE files" in reason
                 else:
-                    assert (
-                        "fewer than" in reason
-                        or "no " in reason
-                        or "replicate" in reason
+                    assert any(r in reason for r in UNAVAILABLE_REASONS), (
+                        reason
                     )
                 continue
             assert covered
             assert len(entry) == 4
-            # A value is null exactly where the suppression rule says, and
-            # every value that ships carries a standard error.
+            # A value is null exactly when it is thin or lost a replicate
+            # draw, and every value that ships carries a standard error.
             band_rows, *rows = diagnostics[key]
             thin, why = thin_values(
                 cell.tenure, band_rows, dict(zip(TENURES, rows))
             )
+            lost = lost_draws.get(key, {})
+            assert not thin & set(lost)
             nulls = {
                 name
                 for name, value in zip(grid["ratio_order"], entry)
                 if value is None
             }
-            assert nulls == thin, (target, key)
-            assert grid["suppressed"][target].get(key) == why
+            assert nulls == thin | set(lost), (target, key)
+            reason = grid["suppressed"][target].get(key)
+            if not nulls:
+                assert reason is None
+            else:
+                assert reason.startswith(why or "")
+                for name in lost:
+                    assert f"{name} has no standard error" in reason or (
+                        f"{name} have no standard error" in reason
+                    )
             assert [v is None for v in errors[key]] == [
                 v is None for v in entry
             ]
@@ -520,6 +683,27 @@ def test_cells_are_finite_or_unavailable_for_a_named_reason(grid):
                 if value is not None:
                     assert math.isfinite(value) and value > 0
                     assert math.isfinite(se) and se >= 0
+                    # A ratio that moves has replicate draws that move too,
+                    # and none moves by more than the ratio itself.
+                    if key != BASELINE.key and value != 1.0:
+                        assert 0 < se < value
+
+
+def test_wider_bands_hold_at_least_as_many_rows(grid):
+    """Bands nest: 47-53 sits inside 45-55, which sits inside 40-60."""
+    for target, diagnostics in grid["cell_diagnostics"].items():
+        for key, counts in diagnostics.items():
+            cell = Cell.from_key(key)
+            if cell.band != "47_53":
+                continue
+            for wider in ("45_55", "40_60"):
+                other = diagnostics.get(replace(cell, band=wider).key)
+                if other is not None:
+                    assert all(a <= b for a, b in zip(counts, other)), (
+                        target,
+                        key,
+                        wider,
+                    )
 
 
 def test_unavailable_windows_are_only_the_edge_ones(grid):
@@ -546,4 +730,18 @@ def test_single_choice_records_match_the_grid(grid):
             if isinstance(entry, dict):
                 assert year == {"unavailable": entry["unavailable"]}
                 continue
-            assert [year["ratios"][k] for k in grid["ratio_order"]] == entry
+            order = grid["ratio_order"]
+            assert [year["ratios"][k] for k in order] == entry
+            assert [year["standard_errors"][k] for k in order] == (
+                grid["cell_standard_errors"][target][key]
+            )
+            assert year.get("suppressed") == grid["suppressed"][target].get(
+                key
+            )
+            assert year.get("no_standard_error") == (
+                grid["no_standard_error"][target].get(key)
+            )
+            band_rows, *rows = grid["cell_diagnostics"][target][key]
+            assert year["band_rows"] == band_rows
+            assert year["group_rows"] == dict(zip(TENURES, rows))
+        assert set(record["years"]) == set(grid["cells"])

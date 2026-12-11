@@ -9,14 +9,18 @@ own baseline. The baseline must reproduce the archived receipt
 ``spm_calculator/data/current/ce_replication_2019_2025.json`` exactly, or
 the script stops.
 
-For the cells that change one choice it also estimates each ratio's
-standard error from the CE's 44 balanced-repeated-replication weights,
-rerunning the whole replication (sample, CPI component weights, band and
-means) under each replicate weight for both the cell and the baseline.
+For every available cell it also estimates each ratio's standard error from
+the CE's 44 balanced-repeated-replication weights, rerunning the whole
+replication (sample, CPI component weights, band and means) under each
+replicate weight for both the cell and the baseline. A ratio ships only
+with its standard error: one that rests on too few interviews, or that a
+replicate weight leaves without a threshold, is null with its reason in
+``suppressed``.
 
 It reads the cached CE Interview bundles (2014Q2-2025Q1) and the packaged
 CPI store, makes no network requests, and writes band counts and ratios,
-no CE records.
+no CE records. Writing the committed receipt needs the code it hashes
+committed and unchanged for the whole run.
 
 Run: uv run --no-sync python scripts/build_ce_choice_ratios.py
 """
@@ -85,6 +89,9 @@ CODE_PATHS = (
     "spm_calculator/fcsuti_cpi.py",
     "spm_calculator/equivalence_scale.py",
     "spm_calculator/ce_replicates.py",
+    "spm_calculator/ce_decomposition.py",
+    "spm_calculator/published_thresholds.py",
+    "scripts/replicate_current_ce.py",
     "scripts/build_ce_choice_ratios.py",
 )
 #: Order of the four numbers each available cell holds.
@@ -96,9 +103,11 @@ LIMITATIONS = [
     "The cached CE files run from 2014Q2 to 2025Q1, so a two-year lag with five years is unavailable for 2019 and no lag is unavailable for 2025",
     "The all-units sample takes its CPI component weights from the units with children, as compute_fcsuti_weights_from_ce does, and counts every member of a childless unit as an adult",
     "Rent-free units (CUTENURE 5) enter only under the two rent-free tenure rules; student housing (CUTENURE 6) stays out under every rule, as in the baseline",
-    "A cell with no units in its percentile range, or with a tenure group that has no units in the range it uses, is unavailable; no cell falls back to another rule",
+    "A tenure group with no units in the range it uses has no threshold, where BLS's code falls back to the pooled shelter mean; no value falls back to another rule",
     "Standard errors come from the CE's 44 BRR replicate weights, rerunning both a cell and the baseline under each replicate; they cover sampling error of the ratio, not the replication's approximations",
-    "A ratio resting on fewer than min_group_rows interviews is null and its reason is in suppressed: a tenure ratio rests on its group's interviews in the range it uses, and the pooled ratio on the band's, or under own bands on every group's too",
+    "A ratio resting on fewer than min_group_rows interviews is null and its reason is in suppressed: every ratio rests on the band's interviews, a tenure ratio also on its group's in the range it uses, and under own bands the pooled ratio on every group's",
+    "A ratio a replicate weight leaves without a threshold has no standard error, so it is null too, with its reason in suppressed and no_standard_error",
+    "A cell is unavailable, with its reason under cells, when its window lies outside the cached files, its sample or band is empty, or none of its four values survives",
     "Combined effects are not products of single-choice effects, so the grid holds every combination",
 ]
 
@@ -181,6 +190,37 @@ def unavailable_reason(target: int, cell: Cell, result) -> str | None:
     return result.unavailable
 
 
+def code_state() -> tuple[str, dict[str, str], str]:
+    """HEAD, the hashed code's digests, and its uncommitted changes."""
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    dirty = subprocess.check_output(
+        ["git", "status", "--porcelain", "--", *CODE_PATHS],
+        cwd=ROOT,
+        text=True,
+    ).strip()
+    return head, {path: sha256(ROOT / path) for path in CODE_PATHS}, dirty
+
+
+def no_standard_error_reason(lost: dict[str, str]) -> str:
+    """'renter and pooled have no standard error (replicate 5: ...)'."""
+    by_reason: dict[str, list[str]] = {}
+    for key in RATIO_ORDER:
+        if key in lost:
+            by_reason.setdefault(lost[key], []).append(key)
+    parts = []
+    for reason, keys in by_reason.items():
+        names = (
+            keys[0]
+            if len(keys) == 1
+            else ", ".join(keys[:-1]) + " and " + keys[-1]
+        )
+        verb = "has" if len(keys) == 1 else "have"
+        parts.append(f"{names} {verb} no standard error ({reason})")
+    return "; ".join(parts)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -188,13 +228,33 @@ def main() -> None:
         type=Path,
         default=Path.home() / ".cache/spm-calculator/ce-pumd",
     )
-    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help=f"Where to write the grid (default {OUTPUT.relative_to(ROOT)})",
+    )
     parser.add_argument(
         "--skip-standard-errors",
         action="store_true",
-        help="Leave out the replicate-weight standard errors (diagnostic)",
+        help=(
+            "Leave out the replicate-weight standard errors (diagnostic; "
+            "needs an --output other than the committed receipt)"
+        ),
     )
     args = parser.parse_args()
+    output = OUTPUT if args.output is None else args.output
+    committed = output.resolve() == OUTPUT.resolve()
+    if args.skip_standard_errors and committed:
+        parser.error(
+            "--skip-standard-errors writes a diagnostic grid; give an "
+            "--output other than the committed receipt"
+        )
+    git_head, code_sha256, dirty = code_state()
+    if committed and dirty:
+        raise RuntimeError(
+            "The committed receipt needs its code committed first:\n" + dirty
+        )
     started = time.time()
     as_of = datetime.now(timezone.utc).date().isoformat()
     warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
@@ -246,8 +306,12 @@ def main() -> None:
         expected = archived["results"][str(target)]["variants"][
             "exclude_unresolved"
         ]
-        if base is None or base.unavailable:
-            raise RuntimeError(f"{target}: baseline unavailable")
+        if (
+            base is None
+            or base.unavailable
+            or None in base.thresholds.values()
+        ):
+            raise RuntimeError(f"{target}: baseline lacks a threshold")
         for tenure in TENURES:
             if base.thresholds[tenure] != expected["thresholds"][tenure]:
                 raise RuntimeError(
@@ -290,6 +354,13 @@ def main() -> None:
                 band_rows,
                 {t: groups[t]["rows"] for t in TENURES},
             )
+            missing = {k for k in RATIO_ORDER if ratio[k] is None}
+            if not missing <= thin:
+                # An empty group rests on 0 interviews, so it is thin.
+                raise RuntimeError(
+                    f"{target} {cell.key}: {sorted(missing - thin)} have no "
+                    "threshold but are not suppressed"
+                )
             if thin >= set(RATIO_ORDER):
                 year_cells[cell.key] = {"unavailable": why}
                 continue
@@ -325,62 +396,108 @@ def main() -> None:
         bls_grid.clear()
 
     standard_errors = {str(target): {} for target in TARGETS}
+    no_standard_error = {str(target): {} for target in TARGETS}
     if not args.skip_standard_errors:
+        # Draws for each value that ships, and why a value lost one.
         draws = {
-            (str(target), key): []
+            (str(target), key): {
+                name: []
+                for name, value in zip(RATIO_ORDER, entry)
+                if value is not None
+            }
             for target in TARGETS
             for key, entry in grid[str(target)].items()
             if isinstance(entry, list)
         }
-        failed = {}
+        lost: dict[tuple, dict[str, str]] = {}
         for replicate in range(len(REPLICATE_WEIGHTS)):
             replicate_grid = Grid(raw, cpi, replicate)
             for target in TARGETS:
                 base = replicate_grid.estimate(target, BASELINE)
-                if base is None or base.unavailable:
+                if (
+                    base is None
+                    or base.unavailable
+                    or None in base.thresholds.values()
+                ):
                     raise RuntimeError(
                         f"{target}: replicate {replicate + 1} baseline "
-                        "unavailable"
+                        "lacks a threshold"
                     )
                 for cell in cells:
                     key = (str(target), cell.key)
-                    if key not in draws or key in failed:
+                    if key not in draws:
+                        continue
+                    gone = lost.get(key, {})
+                    if len(gone) == len(draws[key]):
                         continue
                     result = replicate_grid.estimate(target, cell)
                     if result is None or result.unavailable:
-                        failed[key] = (
-                            f"replicate {replicate + 1}: "
-                            f"{result.unavailable if result else 'window'}"
-                        )
-                        continue
-                    draws[key].append(ratios(result, base))
+                        why = result.unavailable if result else "window"
+                        values = {}
+                    else:
+                        values = ratios(result, base)
+                    for name, collected in draws[key].items():
+                        if name in gone:
+                            continue
+                        if values.get(name) is None:
+                            if values:
+                                why = (
+                                    f"no {name} units in the range it uses"
+                                    if name != POOLED
+                                    else "a tenure group in the band has "
+                                    "no units in its own range"
+                                )
+                            gone[name] = f"replicate {replicate + 1}: {why}"
+                        else:
+                            collected.append(values[name])
+                    if gone:
+                        lost[key] = gone
                 replicate_grid.clear()
             print(
                 f"Replicate {replicate + 1}/{len(REPLICATE_WEIGHTS)} "
                 f"({time.time() - started:.0f}s)",
                 flush=True,
             )
-        for (target, key), values in draws.items():
-            if (target, key) in failed:
-                # No ratio ships without its standard error.
-                grid[target][key] = {
-                    "unavailable": (
-                        "no standard error: " + failed[(target, key)]
-                    )
-                }
-                suppressed[target].pop(key, None)
-                continue
+        lost_values = 0
+        for (target, key), collected in draws.items():
             entry = dict(zip(RATIO_ORDER, grid[target][key]))
+            gone = lost.get((target, key), {})
+            if gone:
+                # No ratio ships without its standard error.
+                lost_values += len(gone)
+                for name in gone:
+                    entry[name] = None
+                reason = no_standard_error_reason(gone)
+                if all(value is None for value in entry.values()):
+                    grid[target][key] = {
+                        "unavailable": "; ".join(
+                            filter(None, [suppressed[target].get(key), reason])
+                        )
+                    }
+                    suppressed[target].pop(key, None)
+                    continue
+                grid[target][key] = [entry[name] for name in RATIO_ORDER]
+                no_standard_error[target][key] = {
+                    name: gone[name] for name in RATIO_ORDER if name in gone
+                }
+                suppressed[target][key] = "; ".join(
+                    filter(None, [suppressed[target].get(key), reason])
+                )
             standard_errors[target][key] = [
                 None
-                if entry[k] is None
+                if entry[name] is None
                 else math.sqrt(
                     replicate_variance(
-                        entry[k], [draw[k] for draw in values], STANDARD_BRR
+                        entry[name], collected[name], STANDARD_BRR
                     )
                 )
-                for k in RATIO_ORDER
+                for name in RATIO_ORDER
             ]
+        print(
+            f"{lost_values} values lost a replicate draw "
+            f"({sum(map(len, lost.values()))} lost draws in all)",
+            flush=True,
+        )
 
     # Single-choice records, built after the standard errors so a cell a
     # replicate failure made unavailable reads that way here too.
@@ -404,6 +521,10 @@ def main() -> None:
                 record["standard_errors"] = dict(zip(RATIO_ORDER, se))
             if cell.key in suppressed[target]:
                 record["suppressed"] = suppressed[target][cell.key]
+            if cell.key in no_standard_error[target]:
+                record["no_standard_error"] = no_standard_error[target][
+                    cell.key
+                ]
             years[target] = record
         single[cell.key] = {
             "changed": cell.changed[0],
@@ -411,9 +532,10 @@ def main() -> None:
             "years": years,
         }
 
-    git_head = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-    ).strip()
+    if code_state()[:2] != (git_head, code_sha256):
+        raise RuntimeError(
+            "The hashed code or HEAD changed during the run; rebuild"
+        )
     document = {
         "schema_version": 1,
         "generated_by": "scripts/build_ce_choice_ratios.py",
@@ -429,7 +551,7 @@ def main() -> None:
             "published threshold by the ratio, so the baseline cell, whose "
             "ratio is exactly 1, reproduces BLS."
         ),
-        "code_sha256": {path: sha256(ROOT / path) for path in CODE_PATHS},
+        "code_sha256": code_sha256,
         "runtime": {
             "python": platform.python_version(),
             "numpy": np.__version__,
@@ -468,6 +590,7 @@ def main() -> None:
         "cell_standard_errors": standard_errors,
         "min_group_rows": MIN_GROUP_ROWS,
         "suppressed": suppressed,
+        "no_standard_error": no_standard_error,
         "single_choice": single,
         "price_index_diagnostic": {
             "note": "Baseline thresholds deflated by BLS's posted FCSUti CPI-U (spm_calculator.ce_decomposition.BLS_FCSUTI_INDEX) over the baseline deflated by the replication's composite; not a grid option",
@@ -477,12 +600,12 @@ def main() -> None:
         "module": ce_choices.__name__,
         "runtime_seconds": round(time.time() - started),
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(
         json.dumps(document, indent=1, sort_keys=True, allow_nan=False) + "\n"
     )
     print(
-        f"Saved {args.output} sha256={sha256(args.output)} "
+        f"Saved {output} sha256={sha256(output)} "
         f"in {time.time() - started:.0f}s",
         flush=True,
     )

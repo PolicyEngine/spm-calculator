@@ -74,9 +74,9 @@ YOUTH_POLICY = "exclude_unresolved"
 CPI_U_ALL_ITEMS = "CUUR0000SA0"
 #: The pooled threshold's key beside the three tenures.
 POOLED = "pooled"
-#: Fewest CE interviews a published ratio may rest on. A tenure ratio rests
-#: on its group's interviews; the pooled ratio rests on the band's, and
-#: under ``own_band`` on every group's too. ``thin_values`` names the ratios
+#: Fewest CE interviews a published ratio may rest on: every ratio rests on
+#: the band's, a tenure ratio also on its group's, and under ``own_band``
+#: the pooled ratio on every group's. ``thin_values`` names the ratios
 #: below it, which the grid builder suppresses. The baseline's smallest
 #: group holds 132.
 MIN_GROUP_ROWS = 30
@@ -389,13 +389,30 @@ def normalize_sample(
     if sample == "two_children":
         children = pd.to_numeric(frame["PERSLT18"], errors="raise")
         frame = frame.loc[children == 2]
-    if sample == "all_units":
-        return _normalize_all_units(frame, youth_policy=youth_policy)
-    return normalize_ce_sample(
-        frame,
-        youth_policy=youth_policy,
-        tenure_policy="exclude_5_6_code3_mortgage",
-    )
+    children = pd.to_numeric(frame["PERSLT18"], errors="raise")
+    if not (children > 0).any():
+        # Every sample, all units included, takes its CPI component weights
+        # from units with children, so it needs some.
+        return frame.iloc[0:0].copy(), {"empty": NO_UNITS_WITH_CHILDREN}
+    try:
+        if sample == "all_units":
+            return _normalize_all_units(frame, youth_policy=youth_policy)
+        return normalize_ce_sample(
+            frame,
+            youth_policy=youth_policy,
+            tenure_policy="exclude_5_6_code3_mortgage",
+        )
+    except ValueError as error:
+        # Exclusions (rent-free, student housing, unresolved youth) can
+        # leave nothing; malformed records still raise.
+        if str(error) != NO_RESEARCH_SAMPLE:
+            raise
+        return frame.iloc[0:0].copy(), {"empty": NO_RESEARCH_SAMPLE}
+
+
+#: The sealed normalizer's message when its exclusions leave no units.
+NO_RESEARCH_SAMPLE = "No consumer units in the selected SPM research sample"
+NO_UNITS_WITH_CHILDREN = "No consumer units with children found"
 
 
 def price_series(
@@ -427,7 +444,7 @@ class Estimate:
     cell and otherwise names the reason.
     """
 
-    thresholds: Optional[dict[str, float]]
+    thresholds: Optional[dict[str, Optional[float]]]
     diagnostics: dict
     unavailable: Optional[str] = None
 
@@ -457,8 +474,14 @@ def estimate(
     mean over its units in the band. ``own_band`` takes each tenure's SU
     mean over the band of its own units' FCSUti distribution instead, and
     keeps the pooled band for ``1.2 FCSUti - SU``. Where
-    ``estimate_thresholds`` falls back to the row nearest the median or to
-    the pooled SU mean, this returns an unavailable estimate.
+    ``estimate_thresholds`` falls back to the row nearest the median, this
+    returns an unavailable estimate. Where it falls back to the pooled SU
+    mean for a tenure group with no units in the range it uses, this gives
+    that group no threshold (None) instead. The pooled threshold mixes the
+    groups by their pooled-band weight, so a group with no units in the
+    pooled band adds nothing to it; under ``own_band`` a group with units in
+    the pooled band but none in its own range leaves the pooled threshold
+    None too.
     """
     if band not in BAND_LIMITS:
         raise ValueError(f"band must be one of {BANDS.values}")
@@ -486,27 +509,21 @@ def estimate(
     su_e = float(np.average(estimation["su_2a2c"], weights=est_weights))
     thresholds, groups = {}, {}
     for group in TENURES:
+        in_pooled = estimation["tenure_type"] == group
         if tenure == "own_band":
             members = frame.loc[frame["tenure_type"] == group]
-            if members.empty:
-                return Estimate(None, {}, f"no {group} units in the sample")
-            own_rows = _band(
-                members["fcsuti_2a2c"].to_numpy(dtype=float),
-                members["ce_weight"].to_numpy(dtype=float),
-                limits,
+            own_rows = (
+                _band(
+                    members["fcsuti_2a2c"].to_numpy(dtype=float),
+                    members["ce_weight"].to_numpy(dtype=float),
+                    limits,
+                )
+                if not members.empty
+                else np.array([], dtype=int)
             )
             subset = members.iloc[own_rows]
         else:
-            subset = estimation.loc[estimation["tenure_type"] == group]
-        if subset.empty:
-            return Estimate(
-                None, {}, f"no {group} units in the percentile range"
-            )
-        su_eh = float(
-            np.average(subset["su_2a2c"], weights=subset["ce_weight"])
-        )
-        thresholds[group] = median_share * (1.2 * fcsuti_e - su_e + su_eh)
-        in_pooled = estimation["tenure_type"] == group
+            subset = estimation.loc[in_pooled]
         groups[group] = {
             "rows": len(subset),
             "weight_sum": float(subset["ce_weight"].sum()),
@@ -515,15 +532,35 @@ def estimate(
                 estimation.loc[in_pooled, "ce_weight"].sum()
             ),
         }
+        if subset.empty:
+            thresholds[group] = None
+            continue
+        su_eh = float(
+            np.average(subset["su_2a2c"], weights=subset["ce_weight"])
+        )
+        thresholds[group] = median_share * (1.2 * fcsuti_e - su_e + su_eh)
     total = float(est_weights.sum())
     mix = {
         group: groups[group]["pooled_band_weight_sum"] / total
         for group in TENURES
     }
-    thresholds[POOLED] = float(
-        sum(mix[group] * thresholds[group] for group in TENURES)
-    )
-    if not all(np.isfinite(v) and v > 0 for v in thresholds.values()):
+    if any(thresholds[g] is None and mix[g] > 0 for g in TENURES):
+        thresholds[POOLED] = None
+    else:
+        thresholds[POOLED] = float(
+            sum(
+                mix[group] * thresholds[group]
+                for group in TENURES
+                if thresholds[group] is not None
+            )
+        )
+    if all(value is None for value in thresholds.values()):
+        return Estimate(
+            None, {}, "no tenure group has units in the range it uses"
+        )
+    if not all(
+        np.isfinite(v) and v > 0 for v in thresholds.values() if v is not None
+    ):
         raise ValueError("Estimated thresholds must be finite and positive")
     return Estimate(
         thresholds,
@@ -548,6 +585,17 @@ def expenditures_for(
     normalized, sample = normalize_sample(
         ce, sample=cell.sample, tenure=cell.tenure
     )
+    if normalized.empty:
+        # ``estimate`` reports an empty frame as "no units in the sample".
+        empty = pd.DataFrame(
+            {
+                "fcsuti_2a2c": pd.Series(dtype=float),
+                "su_2a2c": pd.Series(dtype=float),
+                "ce_weight": pd.Series(dtype=float),
+                "tenure_type": pd.Series(dtype=object),
+            }
+        )
+        return empty, {"sample": sample, "construction": None}
     frame, construction = construct_normalized_expenditures(
         normalized,
         target,
@@ -561,39 +609,59 @@ def thin_values(
     band_rows: int,
     group_rows: dict[str, int],
     min_rows: int = MIN_GROUP_ROWS,
-) -> tuple[set[str], str | None]:
+) -> tuple[set[str], Optional[str]]:
     """Name the ratios that rest on fewer than ``min_rows`` interviews.
 
+    ``group_rows`` counts each tenure group's interviews in the range it
+    uses: the pooled band, or under ``own_band`` its own range. Every
+    threshold takes ``1.2 FCSUti - SU`` from the pooled band, so a thin band
+    thins all four ratios. A tenure ratio also rests on its group's rows.
+    Under ``pooled_band`` and the rent-free rules the pooled threshold is
+    ``m * 1.2 * FCSUti_E`` over the band, so it needs only the band. Under
+    ``own_band`` it mixes each group's own-range mean by the group's
+    pooled-band weight, so any thin group thins it. That is conservative for
+    a group with no interviews in the pooled band, which adds nothing to the
+    pooled threshold.
+
     Returns the tenure and pooled keys to suppress and a reason naming each
-    thin group, or an empty set and None. Under ``pooled_band`` and the
-    rent-free rules the pooled threshold is ``m * 1.2 * FCSUti_E`` over the
-    whole band, so it needs only the band's rows; under ``own_band`` it
-    mixes the groups' own-band means, so it needs every group's.
+    thin group, or an empty set and None.
     """
     if tenure not in TENURE_RULES.values:
         raise ValueError(f"tenure must be one of {TENURE_RULES.values}")
-    thin = {group for group in TENURES if group_rows[group] < min_rows}
-    if band_rows < min_rows or (tenure == "own_band" and thin):
-        thin.add(POOLED)
+    thin_groups = {g for g in TENURES if group_rows[g] < min_rows}
+    if band_rows < min_rows:
+        thin = {*TENURES, POOLED}
+    else:
+        thin = set(thin_groups)
+        if tenure == "own_band" and thin_groups:
+            thin.add(POOLED)
     if not thin:
         return set(), None
     parts = [
         f"{group} rests on {group_rows[group]} interviews"
         for group in TENURES
-        if group_rows[group] < min_rows
+        if group in thin_groups
     ]
     if band_rows < min_rows:
         parts.append(f"the band rests on {band_rows} interviews")
     return thin, f"{'; '.join(parts)} (fewer than {min_rows})"
 
 
-def ratios(cell: Estimate, baseline: Estimate) -> dict[str, float]:
-    """A cell's thresholds over the baseline's, by tenure and pooled."""
+def ratios(cell: Estimate, baseline: Estimate) -> dict[str, Optional[float]]:
+    """A cell's thresholds over the baseline's, by tenure and pooled.
+
+    A value the cell has no threshold for is None. The baseline must have
+    all four.
+    """
     if baseline.unavailable or baseline.thresholds is None:
         raise ValueError("The baseline estimate is unavailable")
+    if any(baseline.thresholds[k] is None for k in (*TENURES, POOLED)):
+        raise ValueError("The baseline estimate lacks a threshold")
     if cell.unavailable or cell.thresholds is None:
         raise ValueError(f"The cell is unavailable: {cell.unavailable}")
     return {
-        key: cell.thresholds[key] / baseline.thresholds[key]
+        key: None
+        if cell.thresholds[key] is None
+        else cell.thresholds[key] / baseline.thresholds[key]
         for key in (*TENURES, POOLED)
     }
