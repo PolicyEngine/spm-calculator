@@ -313,7 +313,9 @@ def _normalize_all_units(
     frame = ce.copy().reset_index(drop=True)
     frame["_position"] = np.arange(len(frame))
     # Every record lands in one of the two parts below, or its family
-    # composition raises here; each part checks its other fields.
+    # composition raises here. The sealed normalizer checks the other fields
+    # of units with children, and the check below those of childless units
+    # (unless there are no units with children, an empty sample).
     validate_family_composition(frame)
     children = pd.to_numeric(frame["PERSLT18"], errors="raise")
     with_children, diagnostics = normalize_ce_sample(
@@ -393,10 +395,11 @@ def normalize_sample(
             codes != RENT_FREE_CODE, RENT_FREE_RECODE[tenure]
         )
     if sample == "two_children":
-        # The sealed normalizer checks every record's family composition
-        # before it keeps units with children, so check composition before
-        # choosing some. Its other checks (weights, years) cover the units
-        # it keeps.
+        # The sealed normalizer checks the family composition of every
+        # record it receives before it keeps units with children, so check
+        # composition before choosing some. Its other checks (weights,
+        # years) cover the records it receives: here, units with exactly
+        # two children.
         validate_family_composition(frame)
         children = pd.to_numeric(frame["PERSLT18"], errors="raise")
         frame = frame.loc[children == 2]
@@ -412,8 +415,8 @@ def normalize_sample(
         # A sample can hold no units with children, which every sample
         # needs for its CPI component weights, or its exclusions (rent-free,
         # student housing, unresolved youth) can leave nothing. Malformed
-        # family composition still raises; other malformed fields raise only
-        # in records the sample keeps.
+        # family composition still raises; other malformed fields raise when
+        # they sit in records the sealed normalizer receives.
         if str(error) not in EMPTY_SAMPLE_ERRORS:
             raise
         return frame.iloc[0:0].copy(), {"empty": str(error)}

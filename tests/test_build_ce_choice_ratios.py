@@ -28,6 +28,7 @@ import functools
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -170,8 +171,14 @@ def build(
     argv=(),
     min_rows=None,
     target=TARGET,
+    cache_dir=None,
+    output=None,
 ):
-    """Run ``main()`` on synthetic quarters in ``folder``; return the grid."""
+    """Run ``main()`` on synthetic quarters in ``folder``; return the grid.
+
+    The quarters come from ``folder``'s bundle, and the builder hashes the
+    bundles in ``cache_dir`` (``folder`` by default).
+    """
     bundle = folder / "synthetic.zip"
     with zipfile.ZipFile(bundle, "w") as archive:
         archive.writestr("fmli.csv", "synthetic")
@@ -203,7 +210,7 @@ def build(
     )
     series = folder / "threshold_series.json"
     series.write_text("{}")
-    output = folder / "grid.json"
+    output = output or folder / "grid.json"
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
             builder,
@@ -240,14 +247,14 @@ def build(
             [
                 "build",
                 "--cache-dir",
-                str(folder),
+                str(cache_dir or folder),
                 "--output",
                 str(output),
                 *argv,
             ],
         )
         builder.main()
-    return json.loads(output.read_text()), raw
+    return (json.loads(output.read_text()) if output.exists() else None), raw
 
 
 @pytest.fixture(scope="module")
@@ -574,9 +581,101 @@ def test_an_unhashed_repository_module_stops_the_receipt(receipt, monkeypatch):
         lambda: {*builder.CODE_PATHS, shadow},
     )
     monkeypatch.setattr(sys, "argv", ["build"])
-    with pytest.raises(RuntimeError, match=f"loaded: {shadow}"):
+    with pytest.raises(
+        RuntimeError, match=re.escape(f"{shadow} (loaded, not hashed)")
+    ):
         builder.main()
     assert receipt.read_text() == "{}"
+
+
+def test_a_hashed_module_loaded_from_elsewhere_stops_the_receipt(
+    receipt, monkeypatch
+):
+    # Another checkout on the import path would supply code the receipt
+    # does not hash.
+    head, hashes, _ = builder.STARTUP_CODE_STATE
+    monkeypatch.setattr(builder, "STARTUP_CODE_STATE", (head, hashes, []))
+    moved = "spm_calculator/ce_choices.py"
+    monkeypatch.setattr(
+        builder,
+        "loaded_repository_modules",
+        lambda: set(builder.CODE_PATHS) - {moved},
+    )
+    monkeypatch.setattr(sys, "argv", ["build"])
+    with pytest.raises(
+        RuntimeError,
+        match=re.escape(f"{moved} (hashed, not loaded from this repository)"),
+    ):
+        builder.main()
+    assert receipt.read_text() == "{}"
+
+
+def test_a_published_series_in_another_order_stops_the_build(
+    tmp_path, monkeypatch
+):
+    # Later segments win the years they share, so order changes thresholds.
+    document = json.loads(builder.THRESHOLD_SERIES.read_bytes())
+    entry = document["series"][document["default_series"]]
+    assert len(entry["segments"]) > 1
+    entry["segments"] = dict(reversed(entry["segments"].items()))
+    monkeypatch.setattr(builder, "loaded_threshold_series", lambda: document)
+    monkeypatch.setattr(
+        sys, "argv", ["build", "--output", str(tmp_path / "other.json")]
+    )
+    with pytest.raises(RuntimeError, match="differs from the one the package"):
+        builder.main()
+
+
+def test_a_bundle_not_hashed_before_the_run_stops_it(tmp_path):
+    other = tmp_path / "cache"
+    other.mkdir()
+    with pytest.raises(RuntimeError, match="not a bundle hashed in"):
+        build(
+            tmp_path,
+            [BASELINE],
+            argv=["--skip-standard-errors"],
+            cache_dir=other,
+        )
+    assert not (tmp_path / "grid.json").exists()
+
+
+def test_the_write_stays_in_the_directory_named_at_the_start(
+    tmp_path, monkeypatch
+):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(first)
+    real = builder.sha256
+
+    def retarget(path):
+        # Point the output's directory elsewhere once the run is under way.
+        if link.resolve() == first.resolve():
+            link.unlink()
+            link.symlink_to(second)
+        return real(path)
+
+    monkeypatch.setattr(builder, "sha256", retarget)
+    build(
+        tmp_path,
+        [BASELINE],
+        argv=["--skip-standard-errors"],
+        output=link / "grid.json",
+    )
+    assert (first / "grid.json").exists()
+    assert not (second / "grid.json").exists()
+
+
+def test_a_failed_write_leaves_no_staging_file(tmp_path, monkeypatch):
+    def refuse(source, target):
+        raise IsADirectoryError(target)
+
+    monkeypatch.setattr(builder.os, "replace", refuse)
+    with pytest.raises(IsADirectoryError):
+        build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
+    assert not list(tmp_path.glob(".grid.json*"))
+    assert not (tmp_path / "grid.json").exists()
 
 
 def test_an_output_that_becomes_the_receipt_stops_the_build(

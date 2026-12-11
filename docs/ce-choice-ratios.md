@@ -102,9 +102,9 @@ splits thresholds by tenure needs the three tenure ratios; one that pools
 needs only the pooled ratio.
 
 No ratio ships without its standard error. A value that a replicate weight
-leaves without a threshold is null too: `no_standard_error` names the
-value and the first replicate that left it without one, and `suppressed`
-gives the reason in words. A cell whose four values are all null is
+leaves without a threshold is null too. In a listed cell,
+`no_standard_error` names the value and the first replicate that left it
+without one, and `suppressed` gives the reason in words. A cell whose four values are all null is
 unavailable. Every replicate weight must leave the baseline with all four
 thresholds, since each ratio divides by them; the builder stops otherwise.
 
@@ -152,8 +152,10 @@ from the bytes it parsed. The builder reads the code's state before those
 modules load. It refuses to write the receipt unless the code and inputs
 match the commit's bytes and every repository file it loaded is one it
 hashes, under any spelling of the receipt's path, and stops if the code,
-the commit or a CE bundle changes during the run. It writes through a
-staging file it renames into place. These guards catch honest mistakes
+the commit or a CE bundle changes during the run. It hashes the cached CE
+bundles before it parses any, reads the published thresholds from the
+document whose bytes it hashes, and writes a new file it renames into
+place. These guards catch honest mistakes
 (uncommitted edits, stale inputs, the wrong path), not a process that
 edits files and restores them during the run. `--skip-standard-errors`
 drops the replicate runs, which take most of the time; its grid is a

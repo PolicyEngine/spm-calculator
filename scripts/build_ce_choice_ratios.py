@@ -41,6 +41,7 @@ import os
 import platform
 import subprocess
 import sys
+import tempfile
 import time
 import warnings
 import zipfile
@@ -289,8 +290,19 @@ def loaded_repository_modules() -> set[str]:
     return loaded
 
 
-def unhashed_modules() -> list[str]:
-    return sorted(loaded_repository_modules() - set(CODE_PATHS))
+def module_coverage_gaps() -> list[str]:
+    """How the loaded repository modules differ from ``CODE_PATHS``.
+
+    The receipt's digests describe the code that ran only when the builder
+    loads exactly the hashed files, each from this repository.
+    """
+    loaded, hashed = loaded_repository_modules(), set(CODE_PATHS)
+    return [
+        f"{path} (loaded, not hashed)" for path in sorted(loaded - hashed)
+    ] + [
+        f"{path} (hashed, not loaded from this repository)"
+        for path in sorted(hashed - loaded)
+    ]
 
 
 def no_standard_error_reason(lost: dict[str, str]) -> str:
@@ -334,6 +346,9 @@ def main() -> None:
     )
     args = parser.parse_args()
     output = OUTPUT if args.output is None else args.output
+    # Resolve the destination's directory now, so a directory link changed
+    # later cannot move the write.
+    output = output.parent.resolve() / output.name
     committed = is_receipt(output)
     if args.skip_standard_errors and committed:
         parser.error(
@@ -358,9 +373,12 @@ def main() -> None:
     archived_bytes, archived_sha256 = read_input(ARCHIVED_RECEIPT)
     archived = json.loads(archived_bytes)
     # get_published_thresholds answers from the document its module parsed
-    # when it loaded; it must be the one these bytes hold.
+    # when it loaded; it must be the one these bytes hold, in the same key
+    # order, since later segments win the years segments share.
     series_bytes, series_sha256 = read_input(THRESHOLD_SERIES)
-    if json.loads(series_bytes) != loaded_threshold_series():
+    if json.dumps(json.loads(series_bytes)) != json.dumps(
+        loaded_threshold_series()
+    ):
         raise RuntimeError(
             "The published threshold series on disk differs from the one "
             "the package loaded; rebuild"
@@ -390,24 +408,37 @@ def main() -> None:
                 "The committed receipt needs its inputs committed first: "
                 + ", ".join(stale)
             )
-        if unhashed := unhashed_modules():
+        if gaps := module_coverage_gaps():
             raise RuntimeError(
-                "The committed receipt cannot hash repository files the "
-                "builder loaded: " + ", ".join(unhashed)
+                "The committed receipt needs the builder to load exactly "
+                "its hashed code: " + ", ".join(gaps)
             )
 
+    # Hash every cached bundle before any quarter is parsed, so the digests
+    # describe the bytes the parse reads, and load from the resolved
+    # directory, so a link changed later cannot swap it. Each quarter must
+    # come from one of these bundles; one directory gives each name one file.
+    cache_dir = args.cache_dir.resolve()
+    prehashed = {
+        path: sha256(path)
+        for path in sorted(p.resolve() for p in cache_dir.glob("*.zip"))
+    }
     raw, bundles, members, bundle_paths = {}, {}, {}, {}
     keep = set(KEEP) | set(REPLICATE_WEIGHTS)
     for quarter in coverage_quarters():
         frame = load_ce_quarter(
-            *quarter, cache_dir=args.cache_dir, allow_download=False
+            *quarter, cache_dir=cache_dir, allow_download=False
         )
         source = frame.attrs["source"]
-        bundle = Path(source["bundle_path"])
+        bundle = Path(source["bundle_path"]).resolve()
+        if bundle not in prehashed:
+            raise RuntimeError(
+                f"{bundle} is not a bundle hashed in {cache_dir} before the run"
+            )
         if bundle.name not in bundles:
             bundle_paths[bundle.name] = bundle
             bundles[bundle.name] = {
-                "sha256": sha256(bundle),
+                "sha256": prehashed[bundle],
                 "url": source["url"],
                 "size_bytes": bundle.stat().st_size,
             }
@@ -668,10 +699,10 @@ def main() -> None:
     for name, record in bundles.items():
         if sha256(bundle_paths[name]) != record["sha256"]:
             raise RuntimeError(f"CE bundle {name} changed during the run")
-    if committed and (unhashed := unhashed_modules()):
+    if committed and (gaps := module_coverage_gaps()):
         raise RuntimeError(
-            "The committed receipt cannot hash repository files the builder "
-            "loaded: " + ", ".join(unhashed)
+            "The committed receipt needs the builder to load exactly its "
+            "hashed code: " + ", ".join(gaps)
         )
     if not committed and is_receipt(output):
         raise RuntimeError(
@@ -746,13 +777,22 @@ def main() -> None:
         "runtime_seconds": round(time.time() - started),
     }
     output.parent.mkdir(parents=True, exist_ok=True)
-    # Replacing the directory entry, not writing through it, so a link
-    # placed at the destination cannot carry the write to another file.
-    staging = output.with_name(f".{output.name}.{os.getpid()}.tmp")
-    staging.write_text(
-        json.dumps(document, indent=1, sort_keys=True, allow_nan=False) + "\n"
+    # Write a new file, created exclusively beside the destination, and
+    # rename it into place: a link at either name cannot carry the write to
+    # another file, and a failure leaves nothing behind.
+    descriptor, staging = tempfile.mkstemp(
+        dir=output.parent, prefix=f".{output.name}.", suffix=".tmp"
     )
-    os.replace(staging, output)
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(
+                json.dumps(document, indent=1, sort_keys=True, allow_nan=False)
+                + "\n"
+            )
+        os.replace(staging, output)
+    except BaseException:
+        Path(staging).unlink(missing_ok=True)
+        raise
     print(
         f"Saved {output} sha256={sha256(output)} "
         f"in {time.time() - started:.0f}s",
