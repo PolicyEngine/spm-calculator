@@ -1,8 +1,10 @@
 """The offline forecast consumer keeps all selected-year inputs together."""
 
 import copy
+import copyreg
 import hashlib
 import json
+import os
 import pickle
 import subprocess
 import sys
@@ -183,14 +185,32 @@ def test_year_specific_area_universe_and_unanchored_status():
 
 
 class CustomForecast(SPMForecast):
-    """A subclass a caller might pass to a provider."""
+    """A subclass with no pickling of its own."""
 
 
-def other_document():
+class LabelledForecast(SPMForecast):
+    """A subclass with extra state and its own pickling."""
+
+    def __reduce__(self):
+        return labelled_forecast, (self.to_dict(), self.label)
+
+
+def labelled_forecast(document, label):
+    forecast = LabelledForecast.from_dict(document)
+    object.__setattr__(forecast, "label", label)
+    return forecast
+
+
+def unique_document(tag):
+    # A forecast no other test holds, so identity checks see only it.
     document = example_document()
-    document["forecast_id"] = "another-synthetic-forecast"
+    document["forecast_id"] = f"synthetic-forecast-{tag}"
     document["content_sha256"] = forecast_digest(document)
     return document
+
+
+def unique_forecast(tag):
+    return SPMForecast.from_dict(unique_document(tag))
 
 
 def unit(year=2026, **kwargs):
@@ -322,12 +342,11 @@ def test_forecast_pickle_round_trip(no_live_forecasts):
 
 
 def test_unpickling_verifies_the_content_hash(no_live_forecasts):
-    projection = SPMForecast.from_dict(example_document())
-    restore, (cls, digest, canonical_json) = forecast_copy._reduce(projection)
-    assert cls is SPMForecast
+    projection = unique_forecast("verified")
+    restore, (digest, canonical_json) = forecast_copy._reduce(projection)
     tampered = canonical_json.replace(b'"zero_real"', b'"zero_reak"', 1)
     assert tampered != canonical_json
-    other = SPMForecast.from_dict(other_document())
+    other = unique_forecast("other")
     assert other.content_sha256 != digest
 
     # With the forecast live in the cache, a payload that differs from it
@@ -336,21 +355,19 @@ def test_unpickling_verifies_the_content_hash(no_live_forecasts):
         if not warm:
             no_live_forecasts()
         with pytest.raises(ValueError, match="expected_sha256"):
-            restore(SPMForecast, digest, other._json)
+            restore(digest, other._json)
         with pytest.raises(ValueError, match="expected_sha256"):
-            restore(SPMForecast, "0" * 64, canonical_json)
+            restore("0" * 64, canonical_json)
         with pytest.raises(ValueError):
-            restore(SPMForecast, digest, tampered)
+            restore(digest, tampered)
         for bad in (None, "", digest.upper()):
             with pytest.raises(ValueError, match="content_sha256"):
-                restore(SPMForecast, bad, canonical_json)
-        with pytest.raises(TypeError):
-            restore(dict, digest, canonical_json)
-    assert restore(SPMForecast, digest, canonical_json) == projection
+                restore(bad, canonical_json)
+    assert restore(digest, canonical_json) == projection
 
 
 def test_concurrent_cache_misses_rebuild_once(monkeypatch, no_live_forecasts):
-    projection = SPMForecast.from_dict(example_document())
+    projection = unique_forecast("concurrent")
     restore, args = forecast_copy._reduce(projection)
     no_live_forecasts()
     calls = []
@@ -382,18 +399,27 @@ def test_concurrent_cache_misses_rebuild_once(monkeypatch, no_live_forecasts):
 
 
 def test_unpickling_in_process_reuses_the_live_forecast():
-    projection = SPMForecast.from_dict(example_document())
+    projection = unique_forecast("in-process")
     assert pickle.loads(pickle.dumps(projection)) is projection
 
 
 @pytest.mark.parametrize("make_copy", [copy.copy, copy.deepcopy])
 def test_forecast_copy_reuses_immutable_instance(make_copy):
-    projection = SPMForecast.from_dict(example_document())
+    projection = unique_forecast(make_copy.__name__)
     assert make_copy(projection) is projection
 
 
+def test_copy_returns_the_forecast_being_copied():
+    first = unique_forecast("equal")
+    second = SPMForecast.from_dict(first.to_dict())
+    assert first == second and first is not second
+    assert copy.deepcopy(second) is second
+    assert copy.deepcopy(first) is first
+    assert pickle.loads(pickle.dumps(second)) is second
+
+
 def test_deepcopy_container_reuses_forecast():
-    projection = SPMForecast.from_dict(example_document())
+    projection = unique_forecast("container")
     container = {"forecast": projection}
     copied = copy.deepcopy(container)
     assert copied is not container
@@ -542,46 +568,95 @@ assert not any(m in sys.modules for m in ('numpy','pandas','policyengine','reque
     )
 
 
-def test_provider_with_a_forecast_subclass_pickles_and_copies(
-    no_live_forecasts,
-):
-    projection = CustomForecast.from_dict(example_document())
-    assert type(projection) is CustomForecast
-    provider = PolicyEngineSPMProvider(projection)
-    assert copy.deepcopy(provider).forecast is projection
-    payload = pickle.dumps(provider)
-    no_live_forecasts()
-    restored = pickle.loads(payload)
-    assert type(restored.forecast) is CustomForecast
-    assert restored.forecast is not projection
-    assert restored.forecast == projection
-    assert restored.provenance() == provider.provenance()
+def test_forecast_subclasses_keep_their_own_pickling():
+    # The reducer covers exactly SPMForecast; a subclass may hold state it
+    # would drop, so building a provider registers nothing for it.
+    labelled = labelled_forecast(unique_document("labelled"), "keep-me")
+    PolicyEngineSPMProvider(labelled)
+    assert LabelledForecast not in copyreg.dispatch_table
+    restored = pickle.loads(pickle.dumps(labelled))
+    assert type(restored) is LabelledForecast
+    assert restored.label == "keep-me"
+    assert copy.deepcopy(labelled).label == "keep-me"
+
+    provider = PolicyEngineSPMProvider(
+        CustomForecast.from_dict(example_document())
+    )
+    assert CustomForecast not in copyreg.dispatch_table
+    with pytest.raises(TypeError, match="mappingproxy"):
+        pickle.dumps(provider)
 
 
-def test_building_a_provider_registers_forecast_copy_support(tmp_path):
-    # Importing the adapter changes no process-wide state; building a
-    # provider, which PolicyEngine systems hold, registers the support. The
-    # checks raise SystemExit rather than assert, so -O cannot skip them.
-    document = tmp_path / "forecast.json"
-    document.write_text(json.dumps(example_document()))
-    payload = tmp_path / "provider.pickle"
-    expected = tmp_path / "expected.json"
-    write = """
-import copy, copyreg, json, pickle, sys
-from spm_calculator.rolling_forecast import SPMForecast
-import spm_calculator.policyengine_adapter as adapter
+def run_python(code, *args, cwd=None):
+    # Children raise SystemExit instead of asserting, so -O cannot skip a
+    # check.
+    result = subprocess.run(
+        [sys.executable, "-c", CHECK + code, *map(str, args)],
+        cwd=cwd or Path(__file__).parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+CHECK = """
+import sys
 
 def check(ok, message):
     if not ok:
         raise SystemExit(message)
+"""
+
+
+def test_importing_forecast_copy_registers_spm_forecast():
+    run_python("""
+import copyreg
+from spm_calculator.rolling_forecast import SPMForecast
+check(SPMForecast not in copyreg.dispatch_table, "registered before import")
+import spm_calculator.forecast_copy as forecast_copy
+check(copyreg.dispatch_table.get(SPMForecast) is forecast_copy._reduce,
+      "import did not register")
+""")
+
+
+def test_forecast_copy_keeps_an_existing_reducer():
+    run_python("""
+import copyreg
+from spm_calculator.rolling_forecast import SPMForecast
+
+def mine(forecast):
+    return str, ("mine",)
+
+copyreg.pickle(SPMForecast, mine)
+import spm_calculator.forecast_copy
+check(copyreg.dispatch_table[SPMForecast] is mine, "reducer replaced")
+""")
+
+
+def test_provider_registers_only_once_accepted_and_pickles_across_processes(
+    tmp_path,
+):
+    document = tmp_path / "forecast.json"
+    document.write_text(json.dumps(example_document()))
+    payload = tmp_path / "provider.pickle"
+    expected = tmp_path / "expected.json"
+    run_python(
+        """
+import copy, copyreg, json, pickle
+from spm_calculator.rolling_forecast import SPMForecast
+import spm_calculator.policyengine_adapter as adapter
 
 check(SPMForecast not in copyreg.dispatch_table, "adapter import registered")
-try:
-    adapter.PolicyEngineSPMProvider(object())
-except TypeError:
-    pass
-check(SPMForecast not in copyreg.dispatch_table, "rejected input registered")
 forecast = SPMForecast.from_dict(json.loads(open(sys.argv[1]).read()))
+for bad in ({"forecast": object()}, {"forecast": forecast, "geography_kind": "x"}):
+    try:
+        adapter.PolicyEngineSPMProvider(**bad)
+    except (TypeError, ValueError):
+        pass
+    else:
+        raise SystemExit(f"accepted {bad}")
+    check(SPMForecast not in copyreg.dispatch_table, "rejected call registered")
 provider = adapter.PolicyEngineSPMProvider(forecast, scenario="zero_real")
 check(SPMForecast in copyreg.dispatch_table, "provider did not register")
 check(copy.deepcopy(provider).forecast is forecast, "deepcopy rebuilt")
@@ -593,29 +668,60 @@ open(sys.argv[3], "w").write(json.dumps({
     "result": provider.calculate_unit(**inputs),
     "inputs": inputs,
 }))
-"""
-    read = """
-import json, pickle, sys
-
-def check(ok, message):
-    if not ok:
-        raise SystemExit(message)
-
+""",
+        document,
+        payload,
+        expected,
+    )
+    run_python(
+        """
+import copy, json, pickle
 provider = pickle.loads(open(sys.argv[1], "rb").read())
 expected = json.loads(open(sys.argv[2]).read())
 check(provider.forecast.content_sha256 == expected["sha"], "hash changed")
 result = json.loads(json.dumps(provider.calculate_unit(**expected["inputs"])))
 check(result == expected["result"], f"result changed: {result}")
-"""
-    root = Path(__file__).parents[1]
-    for code, args in (
-        (write, (document, payload, expected)),
-        (read, (payload, expected)),
-    ):
-        result = subprocess.run(
-            [sys.executable, "-c", code, *map(str, args)],
-            cwd=root,
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
+again = pickle.loads(pickle.dumps(copy.deepcopy(provider)))
+check(again.forecast is provider.forecast, "copy after unpickle rebuilt")
+""",
+        payload,
+        expected,
+    )
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_fork_during_a_rebuild_leaves_the_child_unblocked(tmp_path):
+    document = tmp_path / "forecast.json"
+    document.write_text(json.dumps(example_document()))
+    run_python(
+        """
+import json, os, pickle, signal, threading, warnings
+import spm_calculator.forecast_copy as forecast_copy
+from spm_calculator.rolling_forecast import SPMForecast
+
+warnings.simplefilter("ignore", DeprecationWarning)
+forecast = SPMForecast.from_dict(json.loads(open(sys.argv[1]).read()))
+payload = pickle.dumps(forecast)
+held, release = threading.Event(), threading.Event()
+
+def hold():
+    with forecast_copy._REBUILD_LOCK:
+        held.set()
+        release.wait()
+
+thread = threading.Thread(target=hold)
+thread.start()
+held.wait()
+pid = os.fork()
+if pid == 0:
+    signal.alarm(10)
+    forecast_copy._LIVE.clear()
+    os._exit(0 if pickle.loads(payload) == forecast else 3)
+_, status = os.waitpid(pid, 0)
+release.set()
+thread.join()
+check(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0,
+      f"child status {status}")
+""",
+        document,
+    )
