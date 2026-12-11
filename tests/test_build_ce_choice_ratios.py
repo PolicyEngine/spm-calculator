@@ -165,7 +165,9 @@ def raw_quarters(bundle: Path, outside_first=two_children) -> dict:
     return raw
 
 
-def build(folder: Path, cells, outside_first=two_children, argv=()):
+def build(
+    folder: Path, cells, outside_first=two_children, argv=(), min_rows=None
+):
     """Run ``main()`` on synthetic quarters in ``folder``; return the grid."""
     bundle = folder / "synthetic.zip"
     with zipfile.ZipFile(bundle, "w") as archive:
@@ -220,9 +222,9 @@ def build(folder: Path, cells, outside_first=two_children, argv=()):
         patch.setattr(
             builder,
             "thin_values",
-            functools.partial(thin_values, min_rows=MIN_ROWS),
+            functools.partial(thin_values, min_rows=min_rows or MIN_ROWS),
         )
-        patch.setattr(builder, "MIN_GROUP_ROWS", MIN_ROWS)
+        patch.setattr(builder, "MIN_GROUP_ROWS", min_rows or MIN_ROWS)
         patch.setattr(
             builder,
             "get_published_thresholds",
@@ -448,6 +450,22 @@ def test_the_receipt_records_every_input(run):
         "published_thresholds_input",
     ):
         assert len(grid[section]["sha256"]) == 64, section
+
+
+def test_a_cell_thin_in_every_value_is_unavailable_for_that_reason(tmp_path):
+    # Eight interviews thin every value of this cell but none of the
+    # baseline's, so the cell is unavailable before any replicate runs.
+    cell = Cell(years="1", sample="two_children", band="30_36")
+    grid, raw = build(
+        tmp_path, [BASELINE, cell], argv=["--skip-standard-errors"], min_rows=8
+    )
+    result = fresh(raw, cell)
+    rows = {t: result.diagnostics["tenures"][t]["rows"] for t in TENURES}
+    thin, why = thin_values(
+        cell.tenure, result.diagnostics["band_rows"], rows, min_rows=8
+    )
+    assert thin >= set(ORDER)
+    assert grid["cells"][str(TARGET)][cell.key] == {"unavailable": why}
 
 
 def test_a_replicate_baseline_without_a_threshold_stops_the_build(
