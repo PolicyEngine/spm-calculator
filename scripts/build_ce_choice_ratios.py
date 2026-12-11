@@ -243,19 +243,55 @@ def unavailable_reason(target: int, cell: Cell, result) -> str | None:
     return result.unavailable
 
 
-def is_receipt(path: Path) -> bool:
-    """Whether ``path`` names the committed receipt, under any spelling.
+def is_receipt(directory: int, name: str) -> bool:
+    """Whether ``name`` in the open ``directory`` is the committed receipt.
 
     Case-insensitive file systems and hard links give one file several
     names, so the check folds case and compares file identity too.
     """
-    target = OUTPUT.resolve()
-    if str(path.resolve()).casefold() == str(target).casefold():
+    try:
+        here = os.path.samestat(os.fstat(directory), os.stat(OUTPUT.parent))
+    except OSError:
+        here = False
+    if here and name.casefold() == OUTPUT.name.casefold():
         return True
     try:
-        return path.exists() and target.exists() and path.samefile(target)
+        return os.path.samestat(
+            os.stat(name, dir_fd=directory), os.stat(OUTPUT)
+        )
     except OSError:
         return False
+
+
+def write_in(directory: int, name: str, text: str) -> None:
+    """Write ``text`` to ``name`` in the open ``directory``.
+
+    The text goes to a new file, created exclusively there and renamed over
+    ``name``: a link at either name cannot carry the write elsewhere, a
+    failure leaves nothing behind, and working inside the open directory
+    keeps a link made later from moving the write.
+    """
+    previous = os.open(".", os.O_RDONLY)
+    os.fchdir(directory)
+    try:
+        descriptor, staging = tempfile.mkstemp(
+            dir=".", prefix=f".{name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(descriptor, "w") as handle:
+                handle.write(text)
+            os.replace(staging, name)
+        except BaseException:
+            Path(staging).unlink(missing_ok=True)
+            raise
+    finally:
+        os.fchdir(previous)
+        os.close(previous)
+
+
+def cached_bundle_name(bundle_year: int) -> str:
+    """The cache file name ``load_ce_quarter`` opens for a bundle year."""
+    return f"intrvw{bundle_year % 100:02d}.zip"
 
 
 def read_input(path: Path) -> tuple[bytes, str]:
@@ -346,10 +382,18 @@ def main() -> None:
     )
     args = parser.parse_args()
     output = OUTPUT if args.output is None else args.output
-    # Resolve the destination's directory now, so a directory link changed
-    # later cannot move the write.
-    output = output.parent.resolve() / output.name
-    committed = is_receipt(output)
+    # Open the destination's directory now, creating it if needed, and make
+    # every later check and the write through that handle, so a link made
+    # or changed later cannot move the write.
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output_dir = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
+    output_name = output.name
+    committed = is_receipt(output_dir, output_name)
+    if committed:
+        # A link to the receipt names it too; write the receipt itself.
+        os.close(output_dir)
+        output_dir = os.open(OUTPUT.parent, os.O_RDONLY | os.O_DIRECTORY)
+        output_name = OUTPUT.name
     if args.skip_standard_errors and committed:
         parser.error(
             "--skip-standard-errors writes a diagnostic grid; give an "
@@ -415,39 +459,42 @@ def main() -> None:
             )
 
     # Hash every cached bundle before any quarter is parsed, so the digests
-    # describe the bytes the parse reads, and load from the resolved
-    # directory, so a link changed later cannot swap it. Each quarter must
-    # come from one of these bundles; one directory gives each name one file.
+    # describe the bytes the parse reads, and note the file each cache name
+    # names then, through any link. A quarter must come from the file its
+    # bundle's cache name named at the start, so a link made or changed
+    # later stops the build, and the receipt names bundles by cache name.
     cache_dir = args.cache_dir.resolve()
-    prehashed = {
-        path: sha256(path)
-        for path in sorted(p.resolve() for p in cache_dir.glob("*.zip"))
-    }
-    raw, bundles, members, bundle_paths = {}, {}, {}, {}
+    cached = {}
+    for entry in sorted(cache_dir.glob("*.zip")):
+        target = entry.resolve()
+        cached[entry.name] = (target, sha256(target))
+    raw, bundles, members = {}, {}, {}
     keep = set(KEEP) | set(REPLICATE_WEIGHTS)
     for quarter in coverage_quarters():
         frame = load_ce_quarter(
             *quarter, cache_dir=cache_dir, allow_download=False
         )
         source = frame.attrs["source"]
-        bundle = Path(source["bundle_path"]).resolve()
-        if bundle not in prehashed:
+        bundle = cached_bundle_name(source["bundle_year"])
+        target, digest = cached.get(bundle, (None, None))
+        if Path(source["bundle_path"]).resolve() != target:
             raise RuntimeError(
-                f"{bundle} is not a bundle hashed in {cache_dir} before the run"
+                f"{quarter[0]}Q{quarter[1]} came from "
+                f"{source['bundle_path']}, not from {cache_dir / bundle} as "
+                "hashed when the run started"
             )
-        if bundle.name not in bundles:
-            bundle_paths[bundle.name] = bundle
-            bundles[bundle.name] = {
-                "sha256": prehashed[bundle],
+        if bundle not in bundles:
+            bundles[bundle] = {
+                "sha256": digest,
                 "url": source["url"],
-                "size_bytes": bundle.stat().st_size,
+                "size_bytes": target.stat().st_size,
             }
-        with zipfile.ZipFile(bundle) as archive:
+        with zipfile.ZipFile(target) as archive:
             member_sha = hashlib.sha256(
                 archive.read(source["member"])
             ).hexdigest()
         members[f"{quarter[0]}Q{quarter[1]}"] = {
-            "bundle": bundle.name,
+            "bundle": bundle,
             "member": source["member"],
             "sha256": member_sha,
             "rows": len(frame),
@@ -696,15 +743,18 @@ def main() -> None:
         raise RuntimeError(
             "The hashed code or HEAD changed during the run; rebuild"
         )
-    for name, record in bundles.items():
-        if sha256(bundle_paths[name]) != record["sha256"]:
-            raise RuntimeError(f"CE bundle {name} changed during the run")
+    for bundle, record in bundles.items():
+        target = cached[bundle][0]
+        if (cache_dir / bundle).resolve() != target or sha256(
+            target
+        ) != record["sha256"]:
+            raise RuntimeError(f"CE bundle {bundle} changed during the run")
     if committed and (gaps := module_coverage_gaps()):
         raise RuntimeError(
             "The committed receipt needs the builder to load exactly its "
             "hashed code: " + ", ".join(gaps)
         )
-    if not committed and is_receipt(output):
+    if not committed and is_receipt(output_dir, output_name):
         raise RuntimeError(
             f"{output} names the committed receipt now; give another --output"
         )
@@ -776,25 +826,13 @@ def main() -> None:
         "module": ce_choices.__name__,
         "runtime_seconds": round(time.time() - started),
     }
-    output.parent.mkdir(parents=True, exist_ok=True)
-    # Write a new file, created exclusively beside the destination, and
-    # rename it into place: a link at either name cannot carry the write to
-    # another file, and a failure leaves nothing behind.
-    descriptor, staging = tempfile.mkstemp(
-        dir=output.parent, prefix=f".{output.name}.", suffix=".tmp"
-    )
-    try:
-        with os.fdopen(descriptor, "w") as handle:
-            handle.write(
-                json.dumps(document, indent=1, sort_keys=True, allow_nan=False)
-                + "\n"
-            )
-        os.replace(staging, output)
-    except BaseException:
-        Path(staging).unlink(missing_ok=True)
-        raise
+    text = json.dumps(document, indent=1, sort_keys=True, allow_nan=False)
+    text += "\n"
+    write_in(output_dir, output_name, text)
+    os.close(output_dir)
     print(
-        f"Saved {output} sha256={sha256(output)} "
+        f"Saved {output} sha256="
+        f"{hashlib.sha256(text.encode()).hexdigest()} "
         f"in {time.time() - started:.0f}s",
         flush=True,
     )

@@ -128,12 +128,20 @@ def quarter_frame(
         replicate[row, columns] = 2 * weights[row] * rng.uniform(0.9, 1.1, 22)
     for column, name in enumerate(REPLICATE_WEIGHTS):
         frame[name] = replicate[:, column]
+    # As load_ce_quarter does: the file the cache name led to, and the
+    # bundle year that gives that name.
     frame.attrs["source"] = {
-        "bundle_path": str(bundle),
+        "bundle_path": str(bundle.resolve()),
+        "bundle_year": BUNDLE_YEAR,
         "url": "synthetic",
         "member": "fmli.csv",
     }
     return frame
+
+
+#: Every synthetic quarter comes from this bundle year's cache file.
+BUNDLE_YEAR = 2014
+BUNDLE = builder.cached_bundle_name(BUNDLE_YEAR)
 
 
 def cpi_document() -> dict:
@@ -173,15 +181,21 @@ def build(
     target=TARGET,
     cache_dir=None,
     output=None,
+    linked=False,
 ):
     """Run ``main()`` on synthetic quarters in ``folder``; return the grid.
 
-    The quarters come from ``folder``'s bundle, and the builder hashes the
-    bundles in ``cache_dir`` (``folder`` by default).
+    The quarters come from ``folder``'s bundle (``linked``: a link to a
+    file named ``data.zip``), and the builder hashes the bundles in
+    ``cache_dir`` (``folder`` by default).
     """
-    bundle = folder / "synthetic.zip"
-    with zipfile.ZipFile(bundle, "w") as archive:
+    bundle = folder / BUNDLE
+    stored = folder / "store" / "data.zip" if linked else bundle
+    stored.parent.mkdir(exist_ok=True)
+    with zipfile.ZipFile(stored, "w") as archive:
         archive.writestr("fmli.csv", "synthetic")
+    if linked:
+        bundle.symlink_to(stored)
     cpi_path = folder / "cpi.json"
     cpi_path.write_text(json.dumps(cpi_document()))
     raw = raw_quarters(bundle, outside_first)
@@ -636,7 +650,7 @@ def test_a_published_series_in_another_order_stops_the_build(
 def test_a_bundle_not_hashed_before_the_run_stops_it(tmp_path):
     other = tmp_path / "cache"
     other.mkdir()
-    with pytest.raises(RuntimeError, match="not a bundle hashed in"):
+    with pytest.raises(RuntimeError, match="as hashed when the run started"):
         build(
             tmp_path,
             [BASELINE],
@@ -689,7 +703,9 @@ def test_an_output_that_becomes_the_receipt_stops_the_build(
     tmp_path, monkeypatch
 ):
     answers = iter([False, True])
-    monkeypatch.setattr(builder, "is_receipt", lambda path: next(answers))
+    monkeypatch.setattr(
+        builder, "is_receipt", lambda directory, name: next(answers)
+    )
     with pytest.raises(RuntimeError, match="names the committed receipt now"):
         build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
     assert not (tmp_path / "grid.json").exists()
@@ -714,7 +730,7 @@ def test_a_bundle_that_changes_during_a_run_stops_it(tmp_path, monkeypatch):
         return real(path)
 
     monkeypatch.setattr(builder, "sha256", changing)
-    with pytest.raises(RuntimeError, match="bundle synthetic.zip changed"):
+    with pytest.raises(RuntimeError, match=f"bundle {BUNDLE} changed"):
         build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
     assert not (tmp_path / "grid.json").exists()
 
@@ -788,3 +804,88 @@ def test_the_hashed_code_covers_every_repository_module_the_builder_loads():
     assert loaded == set(builder.CODE_PATHS), sorted(
         loaded ^ set(builder.CODE_PATHS)
     )
+
+
+def test_the_bundle_name_is_the_one_the_loader_opens(tmp_path):
+    from spm_calculator.ce_threshold import download_ce_bundle
+
+    with zipfile.ZipFile(tmp_path / BUNDLE, "w") as archive:
+        archive.writestr("fmli.csv", "synthetic")
+    found = download_ce_bundle(
+        BUNDLE_YEAR, cache_dir=tmp_path, allow_download=False
+    )
+    assert found.name == BUNDLE
+
+
+def test_linked_bundles_are_recorded_under_their_cache_names(tmp_path):
+    # Two cache names can lead to files of one name; each keeps its own.
+    other = tmp_path / "other" / "data.zip"
+    other.parent.mkdir()
+    with zipfile.ZipFile(other, "w") as archive:
+        archive.writestr("fmli.csv", "other")
+    (tmp_path / builder.cached_bundle_name(BUNDLE_YEAR + 1)).symlink_to(other)
+    grid, _ = build(
+        tmp_path, [BASELINE], argv=["--skip-standard-errors"], linked=True
+    )
+    stored = tmp_path / "store" / "data.zip"
+    assert grid["source_bundles"] == {
+        BUNDLE: {
+            "sha256": builder.sha256(stored),
+            "url": "synthetic",
+            "size_bytes": stored.stat().st_size,
+        }
+    }
+    assert {q["bundle"] for q in grid["source_quarters"].values()} == {BUNDLE}
+
+
+def test_a_bundle_link_changed_during_the_run_stops_it(tmp_path, monkeypatch):
+    # The link moves to another bundle the run hashed, under another name.
+    other = tmp_path / "other" / "data.zip"
+    other.parent.mkdir()
+    with zipfile.ZipFile(other, "w") as archive:
+        archive.writestr("fmli.csv", "other")
+    (tmp_path / builder.cached_bundle_name(BUNDLE_YEAR + 1)).symlink_to(other)
+    real = builder.sha256
+
+    def retarget(path):
+        digest = real(path)
+        if path == other.resolve():
+            (tmp_path / BUNDLE).unlink()
+            (tmp_path / BUNDLE).symlink_to(other)
+        return digest
+
+    monkeypatch.setattr(builder, "sha256", retarget)
+    with pytest.raises(RuntimeError, match="as hashed when the run started"):
+        build(
+            tmp_path, [BASELINE], argv=["--skip-standard-errors"], linked=True
+        )
+    assert not (tmp_path / "grid.json").exists()
+
+
+def test_an_output_directory_made_at_the_start_keeps_the_write(
+    receipt, tmp_path, monkeypatch
+):
+    # A missing output directory is made when the run starts; a link put
+    # at its name later, here to the receipt's directory, cannot take the
+    # write there.
+    fresh, moved = tmp_path / "fresh", tmp_path / "moved"
+    real = builder.sha256
+
+    def swap(path):
+        if not fresh.is_symlink():
+            if fresh.exists():
+                fresh.rename(moved)
+            fresh.symlink_to(receipt.parent)
+        return real(path)
+
+    monkeypatch.setattr(builder, "sha256", swap)
+    folder = tmp_path / "data"
+    folder.mkdir()
+    build(
+        folder,
+        [BASELINE],
+        argv=["--skip-standard-errors"],
+        output=fresh / receipt.name,
+    )
+    assert receipt.read_text() == "{}"
+    assert (moved / receipt.name).exists()

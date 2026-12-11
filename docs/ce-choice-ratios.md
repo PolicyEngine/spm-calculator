@@ -153,8 +153,11 @@ modules load. It refuses to write the receipt unless the code and inputs
 match the commit's bytes and every repository file it loaded is one it
 hashes, under any spelling of the receipt's path, and stops if the code,
 the commit or a CE bundle changes during the run. It hashes the cached CE
-bundles before it parses any, reads the published thresholds from the
-document whose bytes it hashes, and writes a new file it renames into
+bundles before it parses any and stops on a quarter read from any file
+other than the one its bundle's cache name named then; reads the
+published thresholds from the document whose bytes it hashes; and opens
+the destination's directory at the start, creating it if needed, then
+checks and writes through that handle, writing a new file it renames into
 place. These guards catch honest mistakes
 (uncommitted edits, stale inputs, the wrong path), not a process that
 edits files and restores them during the run. `--skip-standard-errors`
