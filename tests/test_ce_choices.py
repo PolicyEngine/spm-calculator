@@ -45,6 +45,7 @@ from spm_calculator.ce_choices import (
     CHOICES,
     MIN_GROUP_ROWS,
     POOLED,
+    SAMPLES,
     TARGETS,
     Cell,
     all_cells,
@@ -285,10 +286,18 @@ def test_all_units_adds_childless_units_in_ce_order(seed):
     assert diagnostics["included"]["rows"] == len(ours)
 
 
+@pytest.mark.parametrize("sample", SAMPLES.values)
+def test_every_sample_rejects_a_malformed_child_count(sample):
+    frame = ce_frame(2, 50, childless=True)
+    frame.loc[frame.index[frame["PERSLT18"] == 0][0], "PERSLT18"] = -1
+    with pytest.raises(ValueError, match="Malformed"):
+        normalize_sample(frame, sample=sample)
+
+
 def test_all_units_rejects_a_malformed_childless_unit():
     frame = ce_frame(2, 50, childless=True)
     row = frame.index[frame["PERSLT18"] == 0][0]
-    frame.loc[row, "FAM_SIZE"] = 0
+    frame.loc[row, "FINLWT21"] = 0
     with pytest.raises(ValueError, match="Childless"):
         normalize_sample(frame, sample="all_units")
 
@@ -578,10 +587,14 @@ def test_grid_comes_from_this_code(grid):
     for path, digest in grid["code_sha256"].items():
         actual = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
         assert actual == digest, f"{path} changed; rebuild the grid"
-    assert (
-        hashlib.sha256(ARCHIVED.read_bytes()).hexdigest()
-        == grid["archived_receipt"]["sha256"]
-    )
+    for section in (
+        "cpi_input",
+        "archived_receipt",
+        "published_thresholds_input",
+    ):
+        path = ROOT / grid[section]["path"]
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert actual == grid[section]["sha256"], f"{path} changed; rebuild"
 
 
 def test_grid_describes_the_module_choices(grid):

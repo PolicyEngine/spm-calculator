@@ -37,14 +37,17 @@ Invariants, tested in ``tests/test_ce_choices.py``:
 - :func:`window_quarters` with five years and a one-year lag returns
   :func:`spm_calculator.ce_threshold.bls_quarter_window`;
 - :func:`estimate` at the baseline band and tenure rule returns
-  ``estimate_thresholds``' thresholds exactly, and its pooled threshold is
-  the band-weighted mean of the three;
+  ``estimate_thresholds``' thresholds exactly when every tenure group has
+  units in the band, and its pooled threshold is the band-weighted mean of
+  the three;
 - :func:`normalize_sample` at the baseline returns ``normalize_ce_sample``'s
   frame exactly; the other samples are subsets or supersets of the CE
   records as their definitions say;
 - the CPI-U price index deflates every unit by the all-items CPI-U ratio;
-- a cell that needs a quarter outside the cached files, or a band or tenure
-  group with no units, is unavailable, never filled from another rule.
+- a cell that needs a quarter outside the cached files, or whose sample or
+  band holds no units, is unavailable; a tenure group with no units in the
+  range it uses has no threshold, and the pooled threshold has none when it
+  needs that group. No value is filled from another rule.
 """
 
 from __future__ import annotations
@@ -309,6 +312,8 @@ def _normalize_all_units(
     """
     frame = ce.copy().reset_index(drop=True)
     frame["_position"] = np.arange(len(frame))
+    # Every record lands in one of the two parts below, or raises here.
+    validate_family_composition(frame)
     children = pd.to_numeric(frame["PERSLT18"], errors="raise")
     with_children, diagnostics = normalize_ce_sample(
         frame.loc[children > 0],
@@ -387,13 +392,11 @@ def normalize_sample(
             codes != RENT_FREE_CODE, RENT_FREE_RECODE[tenure]
         )
     if sample == "two_children":
+        # The sealed normalizer checks every record before it keeps units
+        # with children, so check the CE's records before choosing some.
+        validate_family_composition(frame)
         children = pd.to_numeric(frame["PERSLT18"], errors="raise")
         frame = frame.loc[children == 2]
-    children = pd.to_numeric(frame["PERSLT18"], errors="raise")
-    if not (children > 0).any():
-        # Every sample, all units included, takes its CPI component weights
-        # from units with children, so it needs some.
-        return frame.iloc[0:0].copy(), {"empty": NO_UNITS_WITH_CHILDREN}
     try:
         if sample == "all_units":
             return _normalize_all_units(frame, youth_policy=youth_policy)
@@ -403,16 +406,46 @@ def normalize_sample(
             tenure_policy="exclude_5_6_code3_mortgage",
         )
     except ValueError as error:
-        # Exclusions (rent-free, student housing, unresolved youth) can
-        # leave nothing; malformed records still raise.
-        if str(error) != NO_RESEARCH_SAMPLE:
+        # A sample can hold no units with children, which every sample
+        # needs for its CPI component weights, or its exclusions (rent-free,
+        # student housing, unresolved youth) can leave nothing. Malformed
+        # records still raise.
+        if str(error) not in EMPTY_SAMPLE_ERRORS:
             raise
-        return frame.iloc[0:0].copy(), {"empty": NO_RESEARCH_SAMPLE}
+        return frame.iloc[0:0].copy(), {"empty": str(error)}
 
 
 #: The sealed normalizer's message when its exclusions leave no units.
 NO_RESEARCH_SAMPLE = "No consumer units in the selected SPM research sample"
 NO_UNITS_WITH_CHILDREN = "No consumer units with children found"
+#: The sealed normalizer's messages for an empty sample, not bad records.
+EMPTY_SAMPLE_ERRORS = (NO_UNITS_WITH_CHILDREN, NO_RESEARCH_SAMPLE)
+
+
+def validate_family_composition(ce: pd.DataFrame) -> None:
+    """Raise as ``normalize_ce_sample`` does for malformed child counts.
+
+    It checks every record before it keeps units with children; a sample
+    that selects records first must check them first too.
+    """
+    family = pd.to_numeric(ce["FAM_SIZE"], errors="raise").to_numpy(float)
+    children = pd.to_numeric(ce["PERSLT18"], errors="raise").to_numpy(float)
+    valid = (
+        np.isfinite(family)
+        & np.isfinite(children)
+        & (family >= 1)
+        & (children >= 0)
+        & (family >= children)
+        & (family == np.floor(family))
+        & (children == np.floor(children))
+    )
+    if not valid.all():
+        raise ValueError(
+            "Malformed CE family composition: FAM_SIZE/PERSLT18 must be "
+            "finite integer counts, 0 <= PERSLT18 <= FAM_SIZE and "
+            "FAM_SIZE >= 1. "
+            f"Invalid row positions: {np.flatnonzero(~valid)[:10].tolist()}"
+        )
 
 
 def price_series(
@@ -439,9 +472,12 @@ def price_series(
 class Estimate:
     """A cell's thresholds, or why it has none.
 
-    ``thresholds`` holds the three tenures and :data:`POOLED`, the
-    band-weighted mean of the three. ``unavailable`` is None for a usable
-    cell and otherwise names the reason.
+    ``thresholds`` holds the three tenures and :data:`POOLED`, which mixes
+    the tenure thresholds by each group's weight in the pooled band. A
+    value is None when its group has no units in the range it uses, and
+    under own bands :data:`POOLED` is None when a group with pooled-band
+    weight has none. ``unavailable`` is None for a usable cell and
+    otherwise names the reason; ``thresholds`` is then None.
     """
 
     thresholds: Optional[dict[str, Optional[float]]]

@@ -34,48 +34,89 @@ BLS's option comes first.
 | Tenure groups within the range | each group's units within the pooled range; each group's own range of its own FCSUti; rent-free units added as renters; or rent-free units added as owners without mortgages |
 
 The grid holds all 864 combinations, because combined effects are not
-products of single-choice effects. Each available cell holds four ratios:
-renters, owners with mortgages, owners without mortgages, and the pooled
-threshold, the band-weighted mean of the three tenure thresholds.
+products of single-choice effects. Each available cell holds four ratios,
+any of which may be null: renters, owners with mortgages, owners without
+mortgages, and the pooled threshold, the band-weighted mean of the three
+tenure thresholds.
+
+## Receipt layout
+
+- `cells[year][key]` is either a list of four ratios in `ratio_order`,
+  with null for a value that does not ship, or `{"unavailable": reason}`.
+  A key joins the options in `key_order` with `|`.
+- `cell_standard_errors[year][key]` lists the four standard errors, null
+  where the ratio is null, for every cell that is a list.
+- `cell_diagnostics[year][key]` lists the band's interviews and each tenure
+  group's interviews in the range it uses, in `diagnostic_order`.
+- `suppressed[year][key]` says in words why a listed cell's nulls are null;
+  `no_standard_error[year][key]` names each value a replicate weight left
+  without a threshold, and the first replicate that did. Both describe
+  cells that are lists; an unavailable cell carries its whole reason under
+  `unavailable`.
+- `single_choice[key]` repeats all of that, by year, for the cells that
+  change one choice; an unavailable year holds only its reason.
+- `baseline[year]` holds the replication's thresholds under BLS's choices,
+  which reproduce the archived receipt.
 
 ## How the module mirrors the replication
 
 `ce_threshold.py` is sealed: the canonical forecast fixes its code
-identity. `ce_choices.py` calls its public functions unchanged where a
-choice leaves them alone, and repeats `estimate_thresholds` operation for
-operation where a choice changes the percentile range or the tenure rule.
+identity. `ce_choices.py` calls its public functions unchanged to
+normalize the sample, classify tenure and bring spending forward, and its
+`estimate` repeats `estimate_thresholds` operation for operation with the
+percentile range and tenure rule as arguments. The builder runs `estimate`
+for every cell, BLS's choices included.
 Tests check that BLS's choices reproduce `estimate_thresholds` bit for bit,
-and the builder checks that they reproduce the archived receipt's
-thresholds and band counts exactly for every year.
+and the builder checks that, for every year, they reproduce the archived
+receipt's three tenure thresholds and its band's interview count exactly.
+The archived receipt has no pooled threshold to check.
 
-Where a choice leaves a cell without units, the module reports the cell
-unavailable instead of falling back to another rule:
+Where a choice leaves a value without units, the module reports it
+missing instead of falling back to another rule:
 
 - The cached CE files run from 2014Q2 to 2025Q1, so a five-year window with
   a two-year lag is unavailable for 2019, and no lag is unavailable for
   2025.
-- A cell is unavailable when its percentile range, or a tenure group within
-  it, holds no interviews.
-- A cell is unavailable when a replicate weight leaves a tenure group with
-  no interviews in the range, since it then has no standard error.
+- A cell is unavailable when its sample or its percentile range holds no
+  interviews, or when none of its four values survives the rules below.
+- A tenure group with no interviews in the range it uses has no threshold,
+  where `estimate_thresholds` would fall back to the pooled shelter mean.
+  Under the pooled band and the rent-free rules, that group has no weight
+  in the pooled band either, and the pooled threshold mixes the other
+  groups by theirs, so the pooled ratio stays. Under own bands the pooled
+  ratio needs every group's own-range threshold, so it has no value then:
+  the rule below nulls it whenever any group is thin, and an empty group
+  is.
 
 A ratio that rests on fewer than `MIN_GROUP_ROWS` interviews is null, with
-its reason under the receipt's `suppressed` key. A tenure ratio rests on
-its group's interviews in the range it uses. Under BLS's tenure rule and
-the rent-free rules, the pooled threshold equals 0.82 × 1.2 × the band's
-mean FCSUti, so the pooled ratio rests on the whole band; under own bands it
-mixes every group's mean, so it rests on every group. A consumer that
+its reason under the receipt's `suppressed` key. Every threshold takes
+1.2 × FCSUti − SU from the pooled band, so every ratio rests on the band's
+interviews, and a tenure ratio on its group's in the range it uses too.
+Under BLS's tenure rule and the rent-free rules, the pooled threshold
+equals 0.82 × 1.2 × the band's mean FCSUti, so the pooled ratio rests on
+the band alone. Under own bands it mixes every group's own-range mean, so
+it rests on every group. That is conservative for a group with no
+interviews in the pooled band, which adds nothing to it. A consumer that
 splits thresholds by tenure needs the three tenure ratios; one that pools
-needs only the pooled ratio. No ratio ships without its standard error.
+needs only the pooled ratio.
 
-`MIN_GROUP_ROWS` is 30. In the first full build, every replicate failure
-came in a one-year window where owners without a mortgage had fewer than
-10 interviews in the range. A tenure ratio's standard error fell steadily
-with its group's interviews: its median was about 6 percentage points below
-10 interviews, about 4 points from 20 to 29, and about 3 points from 30 to
-49. Changing one choice moves a threshold by anywhere from under 0.1 to
-about 20 percent, so below the floor the sampling error rivals most of the
-effects a value would report.
+No ratio ships without its standard error. A value that a replicate weight
+leaves without a threshold is null too: `no_standard_error` names the
+value and the first replicate that left it without one, and `suppressed`
+gives the reason in words. A cell whose four values are all null is
+unavailable. Every replicate weight must leave the baseline with all four
+thresholds, since each ratio divides by them; the builder stops otherwise.
+
+`MIN_GROUP_ROWS` is 30. In the committed grid, a tenure ratio resting on
+30 to 49 interviews has a median standard error of about 3 percentage
+points. In an exploratory build of the same estimator without the floor,
+which is not committed and so cannot be checked from the receipt, the
+median was about 6 points below 10 interviews and about 4 points from 20
+to 29, and the replicate failures all came in one-year windows where owners
+without a mortgage had fewer than 10 interviews in the range. Changing one
+choice moves a threshold by anywhere from under 0.1 to about 20 percent, so
+below the floor the sampling error rivals most of the effects a value would
+report.
 
 ## Standard errors
 
@@ -103,5 +144,16 @@ The builder needs the cached CE ZIPs (`intrvw14.zip` through
 python scripts/build_ce_choice_ratios.py
 ```
 
-`--skip-standard-errors` drops the replicate runs, which take most of the
-time.
+The receipt records the commit, the SHA-256 of every repository module the
+builder loads, and the SHA-256 of each input file it reads (the CPI
+series, the archived receipt and the published threshold series). The
+builder reads the code's state before those modules load, refuses to write
+the receipt unless their bytes match the commit's, under any spelling of
+the receipt's path, and stops if the code or the commit changes during the
+run. `--skip-standard-errors` drops the
+replicate runs, which take most of the time; its grid is a diagnostic, so
+it needs an `--output` other than the receipt.
+
+`tests/test_build_ce_choice_ratios.py` runs the builder on synthetic
+quarters and checks every cell's ratios, nulls and standard errors against
+a fresh computation.

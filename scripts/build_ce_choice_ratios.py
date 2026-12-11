@@ -6,8 +6,8 @@ index, the estimation sample, the percentile range and the tenure rule),
 this runs the out-of-pocket CE replication and records each tenure's
 threshold, and the band-weighted pooled threshold, over the replication's
 own baseline. The baseline must reproduce the archived receipt
-``spm_calculator/data/current/ce_replication_2019_2025.json`` exactly, or
-the script stops.
+``spm_calculator/data/current/ce_replication_2019_2025.json`` (its three
+tenure thresholds and band count) exactly, or the script stops.
 
 For every available cell it also estimates each ratio's standard error from
 the CE's 44 balanced-repeated-replication weights, rerunning the whole
@@ -15,12 +15,14 @@ replication (sample, CPI component weights, band and means) under each
 replicate weight for both the cell and the baseline. A ratio ships only
 with its standard error: one that rests on too few interviews, or that a
 replicate weight leaves without a threshold, is null with its reason in
-``suppressed``.
+``suppressed``. Every replicate weight must leave the baseline with all four
+thresholds, or the script stops.
 
 It reads the cached CE Interview bundles (2014Q2-2025Q1) and the packaged
 CPI store, makes no network requests, and writes band counts and ratios,
-no CE records. Writing the committed receipt needs the code it hashes
-committed and unchanged for the whole run.
+no CE records. Writing the committed receipt needs every repository module
+it loads, and the CPI, archived-receipt and published-threshold inputs it
+reads, committed byte for byte, and the modules unchanged for the whole run.
 
 Run: uv run --no-sync python scripts/build_ce_choice_ratios.py
 """
@@ -46,6 +48,59 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+#: The repository code the grid depends on: every module the builder loads
+#: from this repository, which tests/test_build_ce_choice_ratios.py checks.
+CODE_PATHS = (
+    "spm_calculator/__init__.py",
+    "spm_calculator/ce_choices.py",
+    "spm_calculator/ce_threshold.py",
+    "spm_calculator/fcsuti_cpi.py",
+    "spm_calculator/equivalence_scale.py",
+    "spm_calculator/ce_replicates.py",
+    "spm_calculator/ce_decomposition.py",
+    "spm_calculator/ce_bls_shares.py",
+    "spm_calculator/ce_inkind_stage.py",
+    "spm_calculator/ce_internet.py",
+    "spm_calculator/published_thresholds.py",
+    "scripts/replicate_current_ce.py",
+    "scripts/build_ce_choice_ratios.py",
+)
+
+
+def head_blob(head: str, path: str) -> bytes | None:
+    """The bytes ``path`` holds at commit ``head``, or None if it has none."""
+    committed = subprocess.run(
+        ["git", "cat-file", "blob", f"{head}:{path}"],
+        cwd=ROOT,
+        capture_output=True,
+    )
+    return committed.stdout if committed.returncode == 0 else None
+
+
+def code_state() -> tuple[str, dict[str, str], list[str]]:
+    """HEAD, the code's SHA-256s, and the paths whose bytes differ from HEAD's.
+
+    Comparing bytes with HEAD's blobs, not ``git status``, catches files
+    git is told to ignore or to assume unchanged.
+    """
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    hashes, uncommitted = {}, []
+    for path in CODE_PATHS:
+        data = (ROOT / path).read_bytes() if (ROOT / path).exists() else None
+        hashes[path] = (
+            hashlib.sha256(data).hexdigest() if data is not None else None
+        )
+        if data is None or head_blob(head, path) != data:
+            uncommitted.append(path)
+    return head, hashes, uncommitted
+
+
+# Read before the repository's modules load, so the hashes describe the
+# code that runs.
+STARTUP_CODE_STATE = code_state()
 
 from scripts.replicate_current_ce import KEEP
 from spm_calculator import ce_choices
@@ -83,30 +138,21 @@ DATA = ROOT / "spm_calculator/data/current"
 OUTPUT = DATA / "ce_choice_ratios_2019_2025.json"
 ARCHIVED_RECEIPT = DATA / "ce_replication_2019_2025.json"
 CPI_INPUT = ROOT / "spm_calculator/data/bls/cpi_annual.json"
-CODE_PATHS = (
-    "spm_calculator/ce_choices.py",
-    "spm_calculator/ce_threshold.py",
-    "spm_calculator/fcsuti_cpi.py",
-    "spm_calculator/equivalence_scale.py",
-    "spm_calculator/ce_replicates.py",
-    "spm_calculator/ce_decomposition.py",
-    "spm_calculator/published_thresholds.py",
-    "scripts/replicate_current_ce.py",
-    "scripts/build_ce_choice_ratios.py",
-)
+THRESHOLD_SERIES = ROOT / "spm_calculator/data/bls/threshold_series.json"
 #: Order of the four numbers each available cell holds.
 RATIO_ORDER = (*TENURES, POOLED)
 LIMITATIONS = [
     "Ratios come from the package's out-of-pocket replication, which sits up to about 2.8 percent from BLS's published thresholds (docs/current-ce-replication.md) and leaves out home internet and BLS's in-kind benefit imputations; a ratio measures that replication's response to a choice, not BLS's",
-    "The replication deflates each interview with the annual average of its collection year and allocates 80 percent of the combined GROCER summary to food on redesigned files, where BLS's treatment is quarterly and its allocation is to UCC 790210 alone",
+    "The replication deflates each interview with the annual average of its collection year and allocates 80 percent of the combined GROCER summary to food on redesigned files; BLS also applies an annual-average FCSUti CPI-U to quarterly spending, without saying which year's average each quarter gets (docs/bls-2026-correction.md), and allocates UCC 790210 alone",
     "The baseline price index is the replication's CE-weighted composite of CPI-U components, which stands in for BLS's FCSUti CPI-U; price_index_diagnostic reports the baseline under BLS's posted FCSUti index",
     "The cached CE files run from 2014Q2 to 2025Q1, so a two-year lag with five years is unavailable for 2019 and no lag is unavailable for 2025",
     "The all-units sample takes its CPI component weights from the units with children, as compute_fcsuti_weights_from_ce does, and counts every member of a childless unit as an adult",
     "Rent-free units (CUTENURE 5) enter only under the two rent-free tenure rules; student housing (CUTENURE 6) stays out under every rule, as in the baseline",
-    "A tenure group with no units in the range it uses has no threshold, where BLS's code falls back to the pooled shelter mean; no value falls back to another rule",
+    "A tenure group with no units in the range it uses has no threshold, where the sealed replication's estimate_thresholds falls back to the pooled shelter mean; no value falls back to another rule",
     "Standard errors come from the CE's 44 BRR replicate weights, rerunning both a cell and the baseline under each replicate; they cover sampling error of the ratio, not the replication's approximations",
     "A ratio resting on fewer than min_group_rows interviews is null and its reason is in suppressed: every ratio rests on the band's interviews, a tenure ratio also on its group's in the range it uses, and under own bands the pooled ratio on every group's",
-    "A ratio a replicate weight leaves without a threshold has no standard error, so it is null too, with its reason in suppressed and no_standard_error",
+    "A ratio a replicate weight leaves without a threshold has no standard error, so it is null too, with its reason in suppressed and the first replicate that left it without one in no_standard_error; both describe cells that are lists",
+    "Every replicate weight must leave the baseline with all four thresholds, since each ratio divides by them; the builder stops otherwise",
     "A cell is unavailable, with its reason under cells, when its window lies outside the cached files, its sample or band is empty, or none of its four values survives",
     "Combined effects are not products of single-choice effects, so the grid holds every combination",
 ]
@@ -190,17 +236,25 @@ def unavailable_reason(target: int, cell: Cell, result) -> str | None:
     return result.unavailable
 
 
-def code_state() -> tuple[str, dict[str, str], str]:
-    """HEAD, the hashed code's digests, and its uncommitted changes."""
-    head = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-    ).strip()
-    dirty = subprocess.check_output(
-        ["git", "status", "--porcelain", "--", *CODE_PATHS],
-        cwd=ROOT,
-        text=True,
-    ).strip()
-    return head, {path: sha256(ROOT / path) for path in CODE_PATHS}, dirty
+def is_receipt(path: Path) -> bool:
+    """Whether ``path`` names the committed receipt, under any spelling.
+
+    Case-insensitive file systems and hard links give one file several
+    names, so the check folds case and compares file identity too.
+    """
+    target = OUTPUT.resolve()
+    if str(path.resolve()).casefold() == str(target).casefold():
+        return True
+    try:
+        return path.exists() and target.exists() and path.samefile(target)
+    except OSError:
+        return False
+
+
+def read_input(path: Path) -> tuple[bytes, str]:
+    """A file's bytes and their SHA-256, so the digest describes what ran."""
+    data = path.read_bytes()
+    return data, hashlib.sha256(data).hexdigest()
 
 
 def no_standard_error_reason(lost: dict[str, str]) -> str:
@@ -232,7 +286,7 @@ def main() -> None:
         "--output",
         type=Path,
         default=None,
-        help=f"Where to write the grid (default {OUTPUT.relative_to(ROOT)})",
+        help="Where to write the grid (default: the committed receipt)",
     )
     parser.add_argument(
         "--skip-standard-errors",
@@ -244,27 +298,59 @@ def main() -> None:
     )
     args = parser.parse_args()
     output = OUTPUT if args.output is None else args.output
-    committed = output.resolve() == OUTPUT.resolve()
+    committed = is_receipt(output)
     if args.skip_standard_errors and committed:
         parser.error(
             "--skip-standard-errors writes a diagnostic grid; give an "
             "--output other than the committed receipt"
         )
-    git_head, code_sha256, dirty = code_state()
-    if committed and dirty:
+    git_head, code_sha256, uncommitted = STARTUP_CODE_STATE
+    if committed and uncommitted:
         raise RuntimeError(
-            "The committed receipt needs its code committed first:\n" + dirty
+            "The committed receipt needs its code committed first: "
+            + ", ".join(uncommitted)
         )
     started = time.time()
     as_of = datetime.now(timezone.utc).date().isoformat()
     warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
 
-    cpi_document = json.loads(CPI_INPUT.read_text())
+    cpi_bytes, cpi_sha256 = read_input(CPI_INPUT)
     cpi = {
         sid: pd.Series({int(year): value for year, value in values.items()})
-        for sid, values in cpi_document["series"].items()
+        for sid, values in json.loads(cpi_bytes)["series"].items()
     }
-    archived = json.loads(ARCHIVED_RECEIPT.read_text())
+    archived_bytes, archived_sha256 = read_input(ARCHIVED_RECEIPT)
+    archived = json.loads(archived_bytes)
+    # get_published_thresholds reads the packaged series itself; reading the
+    # file on both sides of every call ties the digest to what it read.
+    series_bytes, series_sha256 = read_input(THRESHOLD_SERIES)
+    published_by_target = {
+        target: get_published_thresholds(target) for target in TARGETS
+    }
+    if read_input(THRESHOLD_SERIES)[1] != series_sha256:
+        raise RuntimeError("The published threshold series changed; rebuild")
+    if committed:
+        # The receipt names its inputs by path at git_head, so the bytes it
+        # read must be the ones committed there.
+        read = {
+            CPI_INPUT: cpi_bytes,
+            ARCHIVED_RECEIPT: archived_bytes,
+            THRESHOLD_SERIES: series_bytes,
+        }
+        stale = [
+            str(path)
+            if not path.resolve().is_relative_to(ROOT)
+            else path.resolve().relative_to(ROOT).as_posix()
+            for path, data in read.items()
+            if not path.resolve().is_relative_to(ROOT)
+            or head_blob(git_head, path.resolve().relative_to(ROOT).as_posix())
+            != data
+        ]
+        if stale:
+            raise RuntimeError(
+                "The committed receipt needs its inputs committed first: "
+                + ", ".join(stale)
+            )
 
     raw, bundles, members = {}, {}, {}
     keep = set(KEEP) | set(REPLICATE_WEIGHTS)
@@ -323,7 +409,7 @@ def main() -> None:
             != expected["estimation"]["band_rows"]
         ):
             raise RuntimeError(f"{target}: baseline band rows changed")
-        published = get_published_thresholds(target)
+        published = published_by_target[target]
         baseline_record[str(target)] = {
             "thresholds": base.thresholds,
             "band_rows": base.diagnostics["band_rows"],
@@ -459,6 +545,8 @@ def main() -> None:
                 flush=True,
             )
         lost_values = 0
+        # Each value stops collecting at its first lost draw, so this counts
+        # values, not draws.
         for (target, key), collected in draws.items():
             entry = dict(zip(RATIO_ORDER, grid[target][key]))
             gone = lost.get((target, key), {})
@@ -493,11 +581,7 @@ def main() -> None:
                 )
                 for name in RATIO_ORDER
             ]
-        print(
-            f"{lost_values} values lost a replicate draw "
-            f"({sum(map(len, lost.values()))} lost draws in all)",
-            flush=True,
-        )
+        print(f"{lost_values} values lost a replicate draw", flush=True)
 
     # Single-choice records, built after the standard errors so a cell a
     # replicate failure made unavailable reads that way here too.
@@ -559,11 +643,15 @@ def main() -> None:
         },
         "cpi_input": {
             "path": "spm_calculator/data/bls/cpi_annual.json",
-            "sha256": sha256(CPI_INPUT),
+            "sha256": cpi_sha256,
         },
         "archived_receipt": {
             "path": "spm_calculator/data/current/ce_replication_2019_2025.json",
-            "sha256": sha256(ARCHIVED_RECEIPT),
+            "sha256": archived_sha256,
+        },
+        "published_thresholds_input": {
+            "path": "spm_calculator/data/bls/threshold_series.json",
+            "sha256": series_sha256,
         },
         "source_bundles": bundles,
         "source_quarters": members,

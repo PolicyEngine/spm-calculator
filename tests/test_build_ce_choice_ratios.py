@@ -1,24 +1,34 @@
-"""The grid builder against a fresh computation, on synthetic CE quarters.
+"""The grid builder against an independent computation, on synthetic CE data.
 
 ``scripts/build_ce_choice_ratios.main`` runs for one threshold year on the
 baseline, every single-choice cell and a few combinations, over synthetic
-quarters whose owners without a mortgage are rare enough that replicate
-weights empty them. The test then recomputes cells from scratch with
-``spm_calculator.ce_choices`` and checks that:
+quarters. Owners without a mortgage are rare enough that replicate weights
+empty them in some one-year windows, and units with exactly two children
+never count in the first replicate, so every two-children cell loses that
+draw for all four values. The test derives each cell from scratch with
+``spm_calculator.ce_choices``, without the builder's caches, and checks that
+every cell matches:
 
-1. each available cell holds its own fresh ratios bit for bit, so no cell
-   is mis-keyed or aliased to another's window or sample;
-2. a value is null exactly when it is thin or a replicate weight leaves it
-   without a threshold, with the reasons in ``suppressed`` and
+1. which cells are available, and why the others are not;
+2. each shipped ratio, bit for bit, so no cell is mis-keyed or aliased to
+   another's window or sample;
+3. which values are null, and the reasons in ``suppressed`` and
    ``no_standard_error``;
-3. each standard error is the BRR standard error of fresh replicate draws;
-4. the single-choice records repeat the grid;
-5. a diagnostic run cannot overwrite the committed receipt.
+4. each standard error, the BRR standard error of the cell's replicate
+   draws;
+5. the single-choice records, including cells a replicate made unavailable.
+
+Further tests check that the builder stops when a replicate weight leaves
+the baseline without a threshold, that only committed code can write the
+receipt, under any spelling of its path, and that code changing during a
+run stops it.
 """
 
 import functools
 import json
 import math
+import os
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -42,6 +52,7 @@ from spm_calculator.ce_choices import (  # noqa: E402
     ratios,
     single_choice_cells,
     thin_values,
+    window_covered,
 )
 from spm_calculator.ce_replicates import (  # noqa: E402
     REPLICATE_WEIGHTS,
@@ -56,6 +67,7 @@ from spm_calculator.fcsuti_cpi import CPI_SERIES  # noqa: E402
 TARGET = 2022
 ROWS = 120
 MIN_ROWS = 3
+ORDER = (*TENURES, POOLED)
 #: Single-choice cells, then combinations that thin and empty groups.
 CELLS = [
     BASELINE,
@@ -63,13 +75,25 @@ CELLS = [
     Cell(years="1", sample="two_children"),
     Cell(years="1", tenure="own_band"),
     Cell(years="1", band="40_60", tenure="own_band"),
-    Cell(years="1", sample="two_children", tenure="rent_free_owners"),
+    Cell(years="1", band="30_36"),
+    Cell(years="1", band="30_36", sample="all_units"),
     Cell(years="3", lag="0", price_index="cpi_u", sample="all_units"),
     Cell(years="5", lag="2", band="45_55", tenure="rent_free_renters"),
 ]
 
 
-def quarter_frame(year: int, quarter: int, bundle: Path) -> pd.DataFrame:
+def two_children(frame: pd.DataFrame) -> pd.Series:
+    return frame["PERSLT18"] == 2
+
+
+def owners_without_mortgage(frame: pd.DataFrame) -> pd.Series:
+    return frame["CUTENURE"] == 2
+
+
+def quarter_frame(
+    year: int, quarter: int, bundle: Path, outside_first=two_children
+) -> pd.DataFrame:
+    """A synthetic CE quarter; ``outside_first`` rows skip replicate 1."""
     rng = np.random.default_rng(year * 10 + quarter)
     children = rng.integers(0, 4, ROWS)
     adults = rng.integers(1, 3, ROWS)
@@ -97,9 +121,11 @@ def quarter_frame(year: int, quarter: int, bundle: Path) -> pd.DataFrame:
         for q in ("PQ", "CQ"):
             frame[f"{name}{q}"] = rng.uniform(0, scale, ROWS)
     # Each row counts in 22 of the 44 replicates, at about twice its weight.
+    skip = np.asarray(outside_first(frame))
     replicate = np.full((ROWS, len(REPLICATE_WEIGHTS)), np.nan)
     for row in range(ROWS):
-        columns = rng.choice(len(REPLICATE_WEIGHTS), 22, replace=False)
+        pool = np.arange(1 if skip[row] else 0, len(REPLICATE_WEIGHTS))
+        columns = rng.choice(pool, 22, replace=False)
         replicate[row, columns] = 2 * weights[row] * rng.uniform(0.9, 1.1, 22)
     for column, name in enumerate(REPLICATE_WEIGHTS):
         frame[name] = replicate[:, column]
@@ -122,25 +148,32 @@ def cpi_document() -> dict:
     return {"series": series}
 
 
-@pytest.fixture(scope="module")
-def run(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("ce_choice_grid")
+def cpi_series() -> dict:
+    return {
+        sid: pd.Series({int(year): value for year, value in values.items()})
+        for sid, values in cpi_document()["series"].items()
+    }
+
+
+def raw_quarters(bundle: Path, outside_first=two_children) -> dict:
+    keep = set(builder.KEEP) | set(REPLICATE_WEIGHTS)
+    raw = {}
+    for quarter in builder.coverage_quarters():
+        frame = quarter_frame(*quarter, bundle, outside_first)
+        raw[quarter] = frame[[c for c in frame.columns if c in keep]].copy()
+        raw[quarter].attrs = {}
+    return raw
+
+
+def build(folder: Path, cells, outside_first=two_children, argv=()):
+    """Run ``main()`` on synthetic quarters in ``folder``; return the grid."""
     bundle = folder / "synthetic.zip"
     with zipfile.ZipFile(bundle, "w") as archive:
         archive.writestr("fmli.csv", "synthetic")
     cpi_path = folder / "cpi.json"
     cpi_path.write_text(json.dumps(cpi_document()))
-    cpi = {
-        sid: pd.Series({int(year): value for year, value in values.items()})
-        for sid, values in cpi_document()["series"].items()
-    }
-    keep = set(builder.KEEP) | set(REPLICATE_WEIGHTS)
-    raw = {}
-    for quarter in builder.coverage_quarters():
-        frame = quarter_frame(*quarter, bundle)
-        raw[quarter] = frame[[c for c in frame.columns if c in keep]].copy()
-        raw[quarter].attrs = {}
-    base = builder.Grid(raw, cpi).estimate(TARGET, BASELINE)
+    raw = raw_quarters(bundle, outside_first)
+    base = builder.Grid(raw, cpi_series()).estimate(TARGET, BASELINE)
     assert base is not None and base.unavailable is None
     archived = folder / "archived.json"
     archived.write_text(
@@ -163,17 +196,27 @@ def run(tmp_path_factory):
             }
         )
     )
+    series = folder / "threshold_series.json"
+    series.write_text("{}")
     output = folder / "grid.json"
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
             builder,
             "load_ce_quarter",
-            lambda year, quarter, **_: quarter_frame(year, quarter, bundle),
+            lambda year, quarter, **_: quarter_frame(
+                year, quarter, bundle, outside_first
+            ),
         )
         patch.setattr(builder, "ARCHIVED_RECEIPT", archived)
         patch.setattr(builder, "CPI_INPUT", cpi_path)
+        patch.setattr(builder, "THRESHOLD_SERIES", series)
         patch.setattr(builder, "TARGETS", (TARGET,))
-        patch.setattr(builder, "all_cells", lambda: list(CELLS))
+        patch.setattr(builder, "all_cells", lambda: list(cells))
+        patch.setattr(
+            builder,
+            "single_choice_cells",
+            lambda: [c for c in single_choice_cells() if c in cells],
+        )
         patch.setattr(
             builder,
             "thin_values",
@@ -188,14 +231,25 @@ def run(tmp_path_factory):
         patch.setattr(
             sys,
             "argv",
-            ["build", "--cache-dir", str(folder), "--output", str(output)],
+            [
+                "build",
+                "--cache-dir",
+                str(folder),
+                "--output",
+                str(output),
+                *argv,
+            ],
         )
         builder.main()
-    grid = json.loads(output.read_text())
-    return grid, raw, cpi
+    return json.loads(output.read_text()), raw
 
 
-def fresh(raw, cpi, cell: Cell, replicate=None):
+@pytest.fixture(scope="module")
+def run(tmp_path_factory):
+    return build(tmp_path_factory.mktemp("ce_choice_grid"), CELLS)
+
+
+def fresh(raw, cell: Cell, replicate=None):
     """A cell's estimate computed without the builder's caches."""
     frame = pd.concat(
         [raw[q] for q in cell_quarters(TARGET, cell)], ignore_index=True
@@ -205,106 +259,151 @@ def fresh(raw, cpi, cell: Cell, replicate=None):
             frame, replicate_weight_matrix(frame)[:, replicate]
         ).reset_index(drop=True)
     frame = frame[[c for c in frame.columns if c in builder.KEEP]]
-    expenditures, _ = expenditures_for(frame, TARGET, cell, cpi)
+    expenditures, _ = expenditures_for(frame, TARGET, cell, cpi_series())
     return estimate(expenditures, band=cell.band, tenure=cell.tenure)
 
 
-def test_the_run_exercises_thin_lost_and_shipped_values(run):
-    grid, _, _ = run
-    cells = grid["cells"][str(TARGET)]
-    assert set(cells) == {cell.key for cell in CELLS}
-    shipped = [
-        v for entry in cells.values() if isinstance(entry, list) for v in entry
-    ]
-    assert sum(v is not None for v in shipped) > 20
-    assert grid["suppressed"][str(TARGET)]
-    assert grid["no_standard_error"][str(TARGET)]
-    assert grid["min_group_rows"] == MIN_ROWS
+def joined(*parts) -> str | None:
+    return "; ".join(p for p in parts if p) or None
 
 
-def test_each_cell_holds_its_own_fresh_ratios(run):
-    grid, raw, cpi = run
-    target = str(TARGET)
-    base = fresh(raw, cpi, BASELINE)
-    for cell in CELLS:
-        entry = grid["cells"][target][cell.key]
-        result = fresh(raw, cpi, cell)
-        if isinstance(entry, dict):
-            assert entry["unavailable"]
-            continue
-        expected = ratios(result, base)
-        band_rows, *rows = grid["cell_diagnostics"][target][cell.key]
-        assert band_rows == result.diagnostics["band_rows"]
-        assert rows == [
-            result.diagnostics["tenures"][t]["rows"] for t in TENURES
-        ]
-        thin, why = thin_values(
-            cell.tenure, band_rows, dict(zip(TENURES, rows)), MIN_ROWS
-        )
-        lost = grid["no_standard_error"][target].get(cell.key, {})
-        assert not thin & set(lost)
-        for name, value in zip(grid["ratio_order"], entry):
-            if name in thin or name in lost:
-                assert value is None, (cell.key, name)
-            else:
-                assert value == expected[name], (cell.key, name)
-        reason = grid["suppressed"][target].get(cell.key)
-        if why is None and not lost:
-            assert reason is None
+def no_standard_error_text(lost: dict) -> str:
+    """'renter and pooled have no standard error (replicate 5: ...)'."""
+    groups: dict[str, list[str]] = {}
+    for name in ORDER:
+        if name in lost:
+            groups.setdefault(lost[name], []).append(name)
+    parts = []
+    for reason, names in groups.items():
+        if len(names) == 1:
+            parts.append(f"{names[0]} has no standard error ({reason})")
         else:
-            assert reason.startswith(why or "")
-            for name in lost:
-                assert name in reason and "no standard error" in reason
+            listed = ", ".join(names[:-1]) + " and " + names[-1]
+            parts.append(f"{listed} have no standard error ({reason})")
+    return "; ".join(parts)
 
 
-def test_standard_errors_are_fresh_brr_standard_errors(run):
-    grid, raw, cpi = run
-    target = str(TARGET)
-    lost_keys = list(grid["no_standard_error"][target])
-    listed = [
-        cell
-        for cell in CELLS
-        if isinstance(grid["cells"][target][cell.key], list)
-    ]
-    # Every cell with a lost draw, and three that lost none.
-    checked = [c for c in listed if c.key in lost_keys] + [
-        c for c in listed if c.key not in lost_keys and c != BASELINE
-    ][:3]
-    bases = [fresh(raw, cpi, BASELINE, r) for r in range(44)]
-    for cell in checked:
-        draws = [
-            ratios(fresh(raw, cpi, cell, r), bases[r])
-            if not fresh(raw, cpi, cell, r).unavailable
-            else {}
-            for r in range(44)
+@pytest.fixture(scope="module")
+def expected(run):
+    """Each cell's entry, reasons and standard errors, derived from scratch."""
+    _, raw = run
+    base = fresh(raw, BASELINE)
+    bases = [fresh(raw, BASELINE, r) for r in range(len(REPLICATE_WEIGHTS))]
+    out = {}
+    for cell in CELLS:
+        if not window_covered(cell_quarters(TARGET, cell)):
+            out[cell.key] = {"window": True}
+            continue
+        result = fresh(raw, cell)
+        if result.unavailable:
+            out[cell.key] = {"unavailable": result.unavailable}
+            continue
+        band_rows = result.diagnostics["band_rows"]
+        rows = {t: result.diagnostics["tenures"][t]["rows"] for t in TENURES}
+        thin, why = thin_values(cell.tenure, band_rows, rows, MIN_ROWS)
+        if thin >= set(ORDER):
+            out[cell.key] = {"unavailable": why}
+            continue
+        full = ratios(result, base)
+        shipped = [name for name in ORDER if name not in thin]
+        assert all(full[name] is not None for name in shipped), cell.key
+        draws = {name: [] for name in shipped}
+        lost: dict[str, str] = {}
+        for r, replicate_base in enumerate(bases):
+            draw = fresh(raw, cell, r)
+            values = {} if draw.unavailable else ratios(draw, replicate_base)
+            for name in shipped:
+                if name in lost:
+                    continue
+                if values.get(name) is not None:
+                    draws[name].append(values[name])
+                    continue
+                if draw.unavailable:
+                    reason = draw.unavailable
+                elif name == POOLED:
+                    reason = (
+                        "a tenure group in the band has no units in its own "
+                        "range"
+                    )
+                else:
+                    reason = f"no {name} units in the range it uses"
+                lost[name] = f"replicate {r + 1}: {reason}"
+        lost_text = no_standard_error_text(lost) if lost else None
+        if set(lost) == set(shipped):
+            out[cell.key] = {"unavailable": joined(why, lost_text)}
+            continue
+        values = [
+            None if name in thin or name in lost else full[name]
+            for name in ORDER
         ]
-        entry = dict(zip(grid["ratio_order"], grid["cells"][target][cell.key]))
-        errors = dict(
-            zip(
-                grid["ratio_order"],
-                grid["cell_standard_errors"][target][cell.key],
-            )
-        )
-        lost = grid["no_standard_error"][target].get(cell.key, {})
-        for name in grid["ratio_order"]:
-            values = [d.get(name) for d in draws]
-            if name in lost:
-                first = next(i for i, v in enumerate(values) if v is None)
-                assert lost[name].startswith(f"replicate {first + 1}: ")
-                continue
-            if entry[name] is None:
-                assert errors[name] is None
-                continue
-            assert None not in values, (cell.key, name)
-            expected = math.sqrt(
-                replicate_variance(entry[name], values, STANDARD_BRR)
-            )
-            assert errors[name] == pytest.approx(expected, rel=1e-12)
-            assert errors[name] > 0
+        out[cell.key] = {
+            "cell": values,
+            "standard_errors": [
+                None
+                if value is None
+                else math.sqrt(
+                    replicate_variance(value, draws[name], STANDARD_BRR)
+                )
+                for name, value in zip(ORDER, values)
+            ],
+            "diagnostics": [band_rows, *(rows[t] for t in TENURES)],
+            "suppressed": joined(why, lost_text),
+            "no_standard_error": lost or None,
+        }
+    return out
+
+
+def test_the_run_exercises_every_kind_of_missing_value(run, expected):
+    grid, _ = run
+    assert grid["min_group_rows"] == MIN_ROWS
+    listed = [e for e in expected.values() if "cell" in e]
+    shipped = [v for e in listed for v in e["cell"] if v is not None]
+    assert len(shipped) > 20
+    # A thin value, a value that lost a draw beside ones that shipped, and
+    # a single-choice cell that lost every draw.
+    assert any(e["suppressed"] and not e["no_standard_error"] for e in listed)
+    assert any(e["no_standard_error"] for e in listed)
+    lost_all = expected[Cell(sample="two_children").key]["unavailable"]
+    assert "no standard error (replicate 1: " in lost_all
+
+
+def test_every_cell_matches_an_independent_computation(run, expected):
+    grid, _ = run
+    target = str(TARGET)
+    assert set(grid["cells"][target]) == set(expected)
+    for key, want in expected.items():
+        entry = grid["cells"][target][key]
+        if "window" in want:
+            assert entry["unavailable"].startswith("window "), key
+            continue
+        if "unavailable" in want:
+            assert entry == {"unavailable": want["unavailable"]}, key
+            for section in (
+                "cell_standard_errors",
+                "suppressed",
+                "no_standard_error",
+            ):
+                assert key not in grid[section][target], (section, key)
+            continue
+        assert entry == want["cell"], key
+        assert grid["cell_diagnostics"][target][key] == want["diagnostics"]
+        assert grid["suppressed"][target].get(key) == want["suppressed"], key
+        assert (
+            grid["no_standard_error"][target].get(key)
+            == want["no_standard_error"]
+        ), key
+        errors = grid["cell_standard_errors"][target][key]
+        for name, got, value in zip(ORDER, errors, want["standard_errors"]):
+            if value is None:
+                assert got is None, (key, name)
+            else:
+                assert got == pytest.approx(value, rel=1e-12), (key, name)
+                if key != BASELINE.key:
+                    assert got > 0, (key, name)
 
 
 def test_single_choice_records_repeat_the_grid(run):
-    grid, _, _ = run
+    grid, _ = run
     target = str(TARGET)
     for cell in single_choice_cells():
         record = grid["single_choice"][cell.key]["years"][target]
@@ -312,49 +411,177 @@ def test_single_choice_records_repeat_the_grid(run):
         if isinstance(entry, dict):
             assert record == {"unavailable": entry["unavailable"]}
             continue
-        order = grid["ratio_order"]
-        assert [record["ratios"][k] for k in order] == entry
-        errors = grid["cell_standard_errors"][target][cell.key]
-        assert [record["standard_errors"][k] for k in order] == errors
-        assert record.get("suppressed") == grid["suppressed"][target].get(
-            cell.key
-        )
-        assert record.get("no_standard_error") == (
-            grid["no_standard_error"][target].get(cell.key)
-        )
         band_rows, *rows = grid["cell_diagnostics"][target][cell.key]
-        assert record["band_rows"] == band_rows
-        assert record["group_rows"] == dict(zip(TENURES, rows))
+        want = {
+            "ratios": dict(zip(ORDER, entry)),
+            "standard_errors": dict(
+                zip(ORDER, grid["cell_standard_errors"][target][cell.key])
+            ),
+            "band_rows": band_rows,
+            "group_rows": dict(zip(TENURES, rows)),
+        }
+        if cell.key in grid["suppressed"][target]:
+            want["suppressed"] = grid["suppressed"][target][cell.key]
+        if cell.key in grid["no_standard_error"][target]:
+            want["no_standard_error"] = grid["no_standard_error"][target][
+                cell.key
+            ]
+        assert record == want, cell.key
 
 
 def test_wider_bands_never_hold_fewer_rows(run):
-    grid, _, _ = run
+    grid, _ = run
     diagnostics = grid["cell_diagnostics"][str(TARGET)]
     for narrow, wide in (("47_53", "45_55"), ("45_55", "40_60")):
         a = Cell(band=narrow).key
         b = Cell(band=wide).key
-        if a in diagnostics and b in diagnostics:
-            assert all(x <= y for x, y in zip(diagnostics[a], diagnostics[b]))
+        assert a in diagnostics and b in diagnostics
+        assert all(x <= y for x, y in zip(diagnostics[a], diagnostics[b]))
 
 
-def test_a_diagnostic_run_cannot_overwrite_the_receipt(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["build", "--skip-standard-errors"])
-    with pytest.raises(SystemExit):
-        builder.main()
-    assert "--output" in capsys.readouterr().err
+def test_the_receipt_records_every_input(run):
+    grid, _ = run
+    assert set(grid["code_sha256"]) == set(builder.CODE_PATHS)
+    for section in (
+        "cpi_input",
+        "archived_receipt",
+        "published_thresholds_input",
+    ):
+        assert len(grid[section]["sha256"]) == 64, section
+
+
+def test_a_replicate_baseline_without_a_threshold_stops_the_build(
+    tmp_path,
+):
+    with pytest.raises(RuntimeError, match="replicate 1 baseline lacks"):
+        build(tmp_path, [BASELINE], outside_first=owners_without_mortgage)
+    assert not (tmp_path / "grid.json").exists()
+
+
+def test_code_that_changes_during_a_run_stops_it(tmp_path, monkeypatch):
+    head, hashes, _ = builder.STARTUP_CODE_STATE
+    monkeypatch.setattr(builder, "code_state", lambda: ("0" * 40, hashes, []))
+    with pytest.raises(RuntimeError, match="changed during the run"):
+        build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
+    assert not (tmp_path / "grid.json").exists()
+    changed = {**hashes, builder.CODE_PATHS[0]: "0" * 64}
+    monkeypatch.setattr(builder, "code_state", lambda: (head, changed, []))
+    with pytest.raises(RuntimeError, match="changed during the run"):
+        build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
+    assert not (tmp_path / "grid.json").exists()
+
+
+@pytest.fixture
+def receipt(tmp_path, monkeypatch):
+    """A stand-in receipt path; loading CE data before a refusal fails."""
+    path = tmp_path / "ce_choice_ratios_2019_2025.json"
+    path.write_text("{}")
+    monkeypatch.setattr(builder, "OUTPUT", path)
+
+    def no_data(*args, **kwargs):
+        raise AssertionError("the builder loaded data before refusing")
+
+    monkeypatch.setattr(builder, "load_ce_quarter", no_data)
+    return path
+
+
+def test_only_committed_code_writes_the_receipt(receipt, monkeypatch):
+    head, hashes, _ = builder.STARTUP_CODE_STATE
     monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "build",
-            "--skip-standard-errors",
-            "--output",
-            str(builder.OUTPUT),
-        ],
+        builder,
+        "STARTUP_CODE_STATE",
+        (head, hashes, ["spm_calculator/ce_choices.py"]),
     )
-    with pytest.raises(SystemExit):
-        builder.main()
+    alias = receipt.with_name(receipt.name.upper())
+    for argv in (["build"], ["build", "--output", str(alias)]):
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(RuntimeError, match="committed first"):
+            builder.main()
+    assert receipt.read_text() == "{}"
+
+
+def test_only_committed_inputs_write_the_receipt(receipt, monkeypatch):
+    head, hashes, _ = builder.STARTUP_CODE_STATE
+    monkeypatch.setattr(builder, "STARTUP_CODE_STATE", (head, hashes, []))
+    real = builder.head_blob
+    for path in (
+        builder.CPI_INPUT,
+        builder.ARCHIVED_RECEIPT,
+        builder.THRESHOLD_SERIES,
+    ):
+        name = path.relative_to(builder.ROOT).as_posix()
+        monkeypatch.setattr(
+            builder,
+            "head_blob",
+            lambda h, p, name=name: b"{}" if p == name else real(h, p),
+        )
+        monkeypatch.setattr(sys, "argv", ["build"])
+        with pytest.raises(
+            RuntimeError, match=f"inputs committed first: {name}"
+        ):
+            builder.main()
+    assert receipt.read_text() == "{}"
+
+
+def test_a_diagnostic_run_cannot_overwrite_the_receipt(
+    receipt, monkeypatch, capsys
+):
+    alias = receipt.with_name(receipt.name.upper())
+    link = receipt.with_name("linked.json")
+    os.link(receipt, link)
+    for output in (None, receipt, alias, link):
+        argv = ["build", "--skip-standard-errors"]
+        if output is not None:
+            argv += ["--output", str(output)]
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit):
+            builder.main()
+        assert "--output" in capsys.readouterr().err
+    assert receipt.read_text() == "{}"
+
+
+def test_code_state_compares_the_bytes_with_head():
+    head, hashes, uncommitted = builder.code_state()
+    assert set(hashes) == set(builder.CODE_PATHS)
+    assert len(head) == 40
+    assert isinstance(uncommitted, list)
 
 
 def test_pooled_is_in_the_ratio_order():
-    assert builder.RATIO_ORDER == (*TENURES, POOLED)
+    assert builder.RATIO_ORDER == ORDER
+
+
+def test_the_hashed_code_covers_every_repository_module_the_builder_loads():
+    # A fresh interpreter, so modules other tests load do not count.
+    script = (
+        "import sys, pathlib\n"
+        "import scripts.build_ce_choice_ratios\n"
+        "root = pathlib.Path.cwd().resolve()\n"
+        "for m in list(sys.modules.values()):\n"
+        "    f = getattr(m, '__file__', None)\n"
+        "    if f and root in pathlib.Path(f).resolve().parents:\n"
+        "        print(pathlib.Path(f).resolve().relative_to(root).as_posix())\n"
+    )
+    # Repository modules are the tracked ones, not the virtualenv's.
+    tracked = set(
+        subprocess.run(
+            ["git", "ls-files", "--", "*.py"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+    )
+    loaded = tracked & set(
+        subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+    )
+    assert "spm_calculator/ce_choices.py" in loaded
+    assert loaded <= set(builder.CODE_PATHS), sorted(
+        loaded - set(builder.CODE_PATHS)
+    )
