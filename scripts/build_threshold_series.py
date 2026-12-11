@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import openpyxl
@@ -158,6 +159,49 @@ PACKAGE_LEGACY_0_3 = {
 }
 
 
+# A year column label: a year, optionally "Published" or "Revised" (2019
+# only), optionally followed by a footnote number. BLS added footnote 5 to
+# the 2025 column on 2026-09-24, so the label now reads "2025 5". ASCII
+# digits only: "\d" would also take, say, fullwidth digits, which the
+# drift checker's int() reads as the same year as an ASCII label.
+_COLUMN_LABEL = re.compile(
+    r"([0-9]{4})(?: (Published|Revised))?(?: [0-9]{1,2})?"
+)
+
+
+def column_label(label: object) -> str:
+    """Return a workbook column label without a trailing footnote number.
+
+    ``2025 5`` becomes ``2025`` and ``2019 Revised 4`` becomes
+    ``2019 Revised``. A numeric cell holding a whole year, such as
+    ``2018.0``, reads as that year. Any other label raises, as does
+    "Published" or "Revised" on a year other than 2019, so a new header
+    layout fails loudly instead of being read as some other year.
+    """
+    if isinstance(label, float) and label.is_integer():
+        label = int(label)
+    text = " ".join(str(label).split())
+    match = _COLUMN_LABEL.fullmatch(text)
+    if match is None:
+        raise ValueError(f"unexpected workbook column label: {label!r}")
+    year, variant = match.groups()
+    if variant and year != "2019":
+        raise ValueError(
+            f"unexpected workbook column label: {label!r} "
+            "(only 2019 has Published and Revised columns)"
+        )
+    return f"{year} {variant}" if variant else year
+
+
+def column_destination(label: str) -> tuple[str, str]:
+    """Return ("published" or "revised", year) for a column label."""
+    if label == "2019 Published":
+        return "published", "2019"
+    if label == "2019 Revised":
+        return "revised", "2019"
+    return ("published" if int(label) <= 2018 else "revised"), label
+
+
 def parse_workbook(path: Path) -> tuple[dict, dict]:
     """Return (published_2005_2019, revised_2019_2024) year dicts."""
     wb = openpyxl.load_workbook(path, data_only=True)
@@ -166,15 +210,25 @@ def parse_workbook(path: Path) -> tuple[dict, dict]:
 
     header = next(r for r in rows if r[0] == "Housing Tenure and Data Type")
     # Columns are labeled 2005..2018, "2019 Published", "2019 Revised",
-    # 2020..2024. Keep the label so the two 2019 columns stay distinct.
-    columns: list[tuple[int, str]] = []
+    # 2020..2024, and 2025 with a footnote. Two columns that land in the
+    # same series and year (say "2025" beside "2025 5", or a plain "2019"
+    # beside "2019 Revised") would let one silently overwrite the other,
+    # so they stop the parse.
+    columns: list[tuple[int, tuple[str, str]]] = []
+    seen: dict[tuple[str, str], object] = {}
     for idx, label in enumerate(header):
         if idx == 0 or label is None:
             continue
-        columns.append((idx, str(label).strip()))
+        destination = column_destination(column_label(label))
+        if destination in seen:
+            raise ValueError(
+                f"workbook columns {seen[destination]!r} and {label!r} both "
+                f"hold the {destination[0]} {destination[1]} thresholds"
+            )
+        seen[destination] = label
+        columns.append((idx, destination))
 
-    published: dict[str, dict] = {}
-    revised: dict[str, dict] = {}
+    buckets: dict[str, dict[str, dict]] = {"published": {}, "revised": {}}
     for row in rows:
         label = row[0]
         if not isinstance(label, str):
@@ -186,23 +240,15 @@ def parse_workbook(path: Path) -> tuple[dict, dict]:
             measure = MEASURES.get(measure_label)
             if measure is None:
                 continue
-            for idx, col_label in columns:
+            for idx, (series, year) in columns:
                 value = row[idx]
                 if value is None:
                     continue
-                value = float(value)
-                if col_label == "2019 Published":
-                    bucket, year = published, "2019"
-                elif col_label == "2019 Revised":
-                    bucket, year = revised, "2019"
-                else:
-                    year = col_label
-                    bucket = published if int(year) <= 2018 else revised
-                bucket.setdefault(year, {}).setdefault(tenure_key, {})[
-                    measure
-                ] = value
+                buckets[series].setdefault(year, {}).setdefault(
+                    tenure_key, {}
+                )[measure] = float(value)
 
-    return published, revised
+    return buckets["published"], buckets["revised"]
 
 
 def _validate_complete(bucket: dict, expected_years: set[str]) -> None:

@@ -38,7 +38,9 @@ jobs:
         shell: bash
         run: |
           set +e
-          python scripts/check_bls_drift.py | tee drift.log
+          # 2>&1 sends a checker error to drift.log too, so the issue body
+          # says why the check failed instead of listing only the fetches.
+          python scripts/check_bls_drift.py 2>&1 | tee drift.log
           # A pipeline normally reports tee's status; preserve the checker's
           # status so real drift (exit 1) reaches the issue-opening step.
           code=${PIPESTATUS[0]}

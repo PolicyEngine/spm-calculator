@@ -21,6 +21,17 @@ def test_drift_workflow_preserves_checker_exit_status():
     assert "code=$?" not in text
 
 
+def test_drift_issue_body_includes_checker_errors():
+    """A checker error must reach the issue body, not only the job log.
+
+    Issue #48 listed only the three fetches for ten weeks because the
+    parser's traceback went to stderr, which ``tee`` did not capture.
+    """
+    text = WORKFLOW.read_text()
+
+    assert "python scripts/check_bls_drift.py 2>&1 | tee drift.log" in text
+
+
 @pytest.mark.parametrize("existing", ["", "42"])
 def test_drift_issue_step_works_without_optional_repository_labels(
     tmp_path, existing
