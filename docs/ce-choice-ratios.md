@@ -138,31 +138,40 @@ posted FCSUti index replaces the replication's composite.
 
 ## Rebuilding
 
-The builder needs the cached CE ZIPs (`intrvw14.zip` through
-`intrvw24.zip`) in `~/.cache/spm-calculator/ce-pumd`:
+Build the receipt from a clean checkout of the commit it will record, with
+an empty bytecode cache so Python compiles the committed source. The
+builder needs the cached CE ZIPs (`intrvw14.zip` through `intrvw24.zip`)
+in `~/.cache/spm-calculator/ce-pumd`:
 
 ```sh
-python scripts/build_ce_choice_ratios.py
+PYTHONPYCACHEPREFIX="$(mktemp -d)" python -B scripts/build_ce_choice_ratios.py
 ```
 
 The receipt records the commit, the SHA-256 of every repository module the
-builder loads, and the SHA-256 of each input file it reads (the CPI
-series, the archived receipt and the published threshold series), hashed
-from the bytes it parsed. The builder reads the code's state before those
-modules load. It refuses to write the receipt unless the code and inputs
-match the commit's bytes and every repository file it loaded is one it
-hashes, under any spelling of the receipt's path, and stops if the code,
-the commit or a CE bundle changes during the run. It hashes the cached CE
-bundles before it parses any and stops on a quarter read from any file
-other than the one its bundle's cache name named then; reads the
-published thresholds from the document whose bytes it hashes; and opens
-the destination's directory at the start, creating it if needed, then
-checks and writes through that handle, writing a new file it renames into
-place. These guards catch honest mistakes
-(uncommitted edits, stale inputs, the wrong path), not a process that
-edits files and restores them during the run. `--skip-standard-errors`
-drops the replicate runs, which take most of the time; its grid is a
-diagnostic, so it needs an `--output` other than the receipt.
+builder loads and of each input file it reads (the CPI series, the
+archived receipt and the published threshold series, hashed from the bytes
+it parsed), and the SHA-256 of every CE bundle and quarter it read.
+Before it loads any CE data, the builder refuses to write the receipt
+unless those modules and inputs match the commit's bytes and the modules
+it loaded are exactly the ones it hashes. It hashes the cached bundles
+before parsing any and stops if a quarter comes from another file, or if
+the code, the commit or a bundle changes during the run. It writes a new
+file and renames it into place. `--skip-standard-errors` drops the
+replicate runs, which take most of the time; its grid is a diagnostic, so
+the builder refuses to write it to the receipt's path.
+
+The committed-grid tests in `tests/test_ce_choices.py` check the receipt
+itself: its code and input hashes against the commit, every combination
+listed, the baseline exactly 1, a positive standard error for every value
+that ships, and a named reason for every null. A diagnostic grid, or one
+from other code, fails them.
+
+These checks catch honest mistakes: uncommitted edits, stale inputs, the
+wrong checkout or path, a diagnostic run aimed at the receipt. They do not
+defend against a process that changes files, links or bytecode while the
+build runs, or against links and aliases made at the receipt's path. The
+build procedure above keeps stale bytecode out, and the committed-grid
+tests catch a diagnostic grid that lands at the receipt's path.
 
 `tests/test_build_ce_choice_ratios.py` runs the builder on synthetic
 quarters and checks how it assembles the grid: every cell's availability,
