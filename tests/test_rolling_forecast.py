@@ -6,6 +6,8 @@ import json
 import pickle
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -180,6 +182,17 @@ def test_year_specific_area_universe_and_unanchored_status():
         projection.geography_factor(2026, "renter", kind="metro", geoid="B")
 
 
+class CustomForecast(SPMForecast):
+    """A subclass a caller might pass to a provider."""
+
+
+def other_document():
+    document = example_document()
+    document["forecast_id"] = "another-synthetic-forecast"
+    document["content_sha256"] = forecast_digest(document)
+    return document
+
+
 def unit(year=2026, **kwargs):
     return SPMUnit(
         unit_id="family",
@@ -310,14 +323,62 @@ def test_forecast_pickle_round_trip(no_live_forecasts):
 
 def test_unpickling_verifies_the_content_hash(no_live_forecasts):
     projection = SPMForecast.from_dict(example_document())
-    restore, (digest, canonical_json) = forecast_copy._reduce(projection)
-    no_live_forecasts()
-    with pytest.raises(ValueError, match="expected_sha256"):
-        restore("0" * 64, canonical_json)
+    restore, (cls, digest, canonical_json) = forecast_copy._reduce(projection)
+    assert cls is SPMForecast
     tampered = canonical_json.replace(b'"zero_real"', b'"zero_reak"', 1)
     assert tampered != canonical_json
-    with pytest.raises(ValueError):
-        restore(digest, tampered)
+    other = SPMForecast.from_dict(other_document())
+    assert other.content_sha256 != digest
+
+    # With the forecast live in the cache, a payload that differs from it
+    # is rebuilt and checked, never answered from the cache.
+    for warm in (True, False):
+        if not warm:
+            no_live_forecasts()
+        with pytest.raises(ValueError, match="expected_sha256"):
+            restore(SPMForecast, digest, other._json)
+        with pytest.raises(ValueError, match="expected_sha256"):
+            restore(SPMForecast, "0" * 64, canonical_json)
+        with pytest.raises(ValueError):
+            restore(SPMForecast, digest, tampered)
+        for bad in (None, "", digest.upper()):
+            with pytest.raises(ValueError, match="content_sha256"):
+                restore(SPMForecast, bad, canonical_json)
+        with pytest.raises(TypeError):
+            restore(dict, digest, canonical_json)
+    assert restore(SPMForecast, digest, canonical_json) == projection
+
+
+def test_concurrent_cache_misses_rebuild_once(monkeypatch, no_live_forecasts):
+    projection = SPMForecast.from_dict(example_document())
+    restore, args = forecast_copy._reduce(projection)
+    no_live_forecasts()
+    calls = []
+    from_dict = SPMForecast.from_dict.__func__
+
+    def slow_from_dict(cls, document, **kwargs):
+        calls.append(cls)
+        time.sleep(0.05)
+        return from_dict(cls, document, **kwargs)
+
+    monkeypatch.setattr(SPMForecast, "from_dict", classmethod(slow_from_dict))
+    barrier = threading.Barrier(4)
+    results = []
+
+    def worker():
+        barrier.wait()
+        results.append(restore(*args))
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(calls) == 1
+    assert len(results) == 4
+    assert all(result is results[0] for result in results)
+    assert results[0] is not projection
+    assert results[0] == projection
 
 
 def test_unpickling_in_process_reuses_the_live_forecast():
@@ -481,26 +542,80 @@ assert not any(m in sys.modules for m in ('numpy','pandas','policyengine','reque
     )
 
 
+def test_provider_with_a_forecast_subclass_pickles_and_copies(
+    no_live_forecasts,
+):
+    projection = CustomForecast.from_dict(example_document())
+    assert type(projection) is CustomForecast
+    provider = PolicyEngineSPMProvider(projection)
+    assert copy.deepcopy(provider).forecast is projection
+    payload = pickle.dumps(provider)
+    no_live_forecasts()
+    restored = pickle.loads(payload)
+    assert type(restored.forecast) is CustomForecast
+    assert restored.forecast is not projection
+    assert restored.forecast == projection
+    assert restored.provenance() == provider.provenance()
+
+
 def test_building_a_provider_registers_forecast_copy_support(tmp_path):
     # Importing the adapter changes no process-wide state; building a
-    # provider, which PolicyEngine systems hold, registers the support.
-    path = tmp_path / "forecast.json"
-    path.write_text(json.dumps(example_document()))
-    code = """
+    # provider, which PolicyEngine systems hold, registers the support. The
+    # checks raise SystemExit rather than assert, so -O cannot skip them.
+    document = tmp_path / "forecast.json"
+    document.write_text(json.dumps(example_document()))
+    payload = tmp_path / "provider.pickle"
+    expected = tmp_path / "expected.json"
+    write = """
 import copy, copyreg, json, pickle, sys
 from spm_calculator.rolling_forecast import SPMForecast
 import spm_calculator.policyengine_adapter as adapter
-assert SPMForecast not in copyreg.dispatch_table
+
+def check(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+check(SPMForecast not in copyreg.dispatch_table, "adapter import registered")
+try:
+    adapter.PolicyEngineSPMProvider(object())
+except TypeError:
+    pass
+check(SPMForecast not in copyreg.dispatch_table, "rejected input registered")
 forecast = SPMForecast.from_dict(json.loads(open(sys.argv[1]).read()))
-provider = adapter.PolicyEngineSPMProvider(forecast)
-assert SPMForecast in copyreg.dispatch_table
-assert copy.deepcopy(provider).forecast is forecast
-assert pickle.loads(pickle.dumps(provider)).forecast == forecast
+provider = adapter.PolicyEngineSPMProvider(forecast, scenario="zero_real")
+check(SPMForecast in copyreg.dispatch_table, "provider did not register")
+check(copy.deepcopy(provider).forecast is forecast, "deepcopy rebuilt")
+inputs = dict(year=2026, adults=2, children=2, tenure="renter",
+              county_fips="01001")
+open(sys.argv[2], "wb").write(pickle.dumps(provider))
+open(sys.argv[3], "w").write(json.dumps({
+    "sha": forecast.content_sha256,
+    "result": provider.calculate_unit(**inputs),
+    "inputs": inputs,
+}))
 """
-    result = subprocess.run(
-        [sys.executable, "-c", code, str(path)],
-        cwd=Path(__file__).parents[1],
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
+    read = """
+import json, pickle, sys
+
+def check(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+provider = pickle.loads(open(sys.argv[1], "rb").read())
+expected = json.loads(open(sys.argv[2]).read())
+check(provider.forecast.content_sha256 == expected["sha"], "hash changed")
+result = json.loads(json.dumps(provider.calculate_unit(**expected["inputs"])))
+check(result == expected["result"], f"result changed: {result}")
+"""
+    root = Path(__file__).parents[1]
+    for code, args in (
+        (write, (document, payload, expected)),
+        (read, (payload, expected)),
+    ):
+        result = subprocess.run(
+            [sys.executable, "-c", code, *map(str, args)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr

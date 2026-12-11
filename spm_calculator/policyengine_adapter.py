@@ -105,11 +105,14 @@ class PolicyEngineSPMProvider:
     )
 
     def __post_init__(self):
-        from . import forecast_copy  # noqa: F401  (registers pickle and copy)
         from .rolling_forecast import SPMForecast
 
         if not isinstance(self.forecast, SPMForecast):
             raise TypeError("forecast must be a verified SPMForecast")
+        from .forecast_copy import register
+
+        # Let systems holding this provider pickle and deep-copy it.
+        register(type(self.forecast))
         # SPMForecast is immutable and returns detached accessor results.
         scenario = (
             self.forecast.default_scenario
