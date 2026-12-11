@@ -30,6 +30,8 @@ import ast
 import hashlib
 import json
 import math
+import os
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -612,6 +614,30 @@ def test_grid_comes_from_this_code(grid):
         path = ROOT / grid[section]["path"]
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
         assert actual == grid[section]["sha256"], f"{path} changed; rebuild"
+
+
+def test_grid_code_hashes_match_recorded_commit(grid):
+    head = grid["git_head"]
+    # Keep the check local even in a partial clone with a promisor remote.
+    env = os.environ | {"GIT_NO_LAZY_FETCH": "1"}
+    object_info = subprocess.check_output(
+        ["git", "cat-file", "--batch-check"],
+        input=f"{head}\n",
+        cwd=ROOT,
+        env=env,
+        text=True,
+    ).split()
+    if object_info == [head, "missing"]:
+        pytest.skip(
+            f"Receipt commit {head} is absent locally. Shallow checkouts "
+            "and squash merges can omit the recorded commit."
+        )
+    assert object_info[:2] == [head, "commit"], object_info
+    for path, digest in grid["code_sha256"].items():
+        blob = subprocess.check_output(
+            ["git", "cat-file", "blob", f"{head}:{path}"], cwd=ROOT, env=env
+        )
+        assert hashlib.sha256(blob).hexdigest() == digest, f"{head}:{path}"
 
 
 def test_grid_reads_the_archived_replications_ce_files(grid):

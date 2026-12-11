@@ -152,6 +152,15 @@ commit, and commit the receipt only if the two agree in every field except
 `generated_on` and `runtime_seconds`. For the committed receipt, that
 second build matched in every field except `runtime_seconds`.
 
+To compare the two receipts, run:
+
+```sh
+python scripts/compare_ce_choice_receipts.py first.json second.json
+```
+
+It exits 0 when they agree everywhere except those two fields. Otherwise it
+lists each JSON path that differs, with both values, and exits 1.
+
 The receipt records the commit, the SHA-256 of every repository module the
 builder loads and of each input file it reads (the CPI series, the
 archived receipt and the published threshold series, hashed from the bytes
