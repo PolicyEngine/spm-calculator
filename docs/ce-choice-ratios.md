@@ -1,10 +1,10 @@
 # CE threshold choice ratios
 
-BLS makes five choices before it applies the SPM threshold formula to CE
-Interview data. It pools five years of interviews, ending with the first
-quarter of the threshold year. It brings each year's spending to the
-threshold year with its FCSUti price index. It estimates from consumer
-units with children. It averages over the 47th to 53rd percentile range of
+Before it applies the SPM threshold formula to CE Interview data, BLS makes
+a series of choices. This module varies five of them. BLS pools five years
+of interviews, ending with the first quarter of the threshold year. It
+brings each year's spending to the threshold year with its FCSUti price
+index. It estimates from consumer units with children. It averages over the 47th to 53rd percentile range of
 equivalized FCSUti spending. And it takes each tenure group's shelter and
 utilities mean from that group's units within the pooled range.
 

@@ -182,12 +182,14 @@ def build(
     cache_dir=None,
     output=None,
     linked=False,
+    archived_edit=None,
 ):
     """Run ``main()`` on synthetic quarters in ``folder``; return the grid.
 
     The quarters come from ``folder``'s bundle (``linked``: a link to a
     file named ``data.zip``), and the builder hashes the bundles in
-    ``cache_dir`` (``folder`` by default).
+    ``cache_dir`` (``folder`` by default). The archived receipt holds the
+    baseline the builder will compute, changed by ``archived_edit``.
     """
     bundle = folder / BUNDLE
     stored = folder / "store" / "data.zip" if linked else bundle
@@ -201,23 +203,18 @@ def build(
     raw = raw_quarters(bundle, outside_first)
     base = builder.Grid(raw, cpi_series()).estimate(target, BASELINE)
     assert base is not None and base.unavailable is None
+    record = {
+        "thresholds": {t: base.thresholds[t] for t in TENURES},
+        "estimation": {"band_rows": base.diagnostics["band_rows"]},
+    }
+    if archived_edit:
+        archived_edit(record)
     archived = folder / "archived.json"
     archived.write_text(
         json.dumps(
             {
                 "results": {
-                    str(target): {
-                        "variants": {
-                            "exclude_unresolved": {
-                                "thresholds": {
-                                    t: base.thresholds[t] for t in TENURES
-                                },
-                                "estimation": {
-                                    "band_rows": base.diagnostics["band_rows"]
-                                },
-                            }
-                        }
-                    }
+                    str(target): {"variants": {"exclude_unresolved": record}}
                 }
             }
         )
@@ -505,6 +502,34 @@ def test_a_replicate_baseline_without_a_threshold_stops_the_build(
 ):
     with pytest.raises(RuntimeError, match="replicate 1 baseline lacks"):
         build(tmp_path, [BASELINE], outside_first=owners_without_mortgage)
+    assert not (tmp_path / "grid.json").exists()
+
+
+def nudge_renter(record):
+    record["thresholds"]["renter"] += 0.01
+
+
+def nudge_band_rows(record):
+    record["estimation"]["band_rows"] += 1
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (nudge_renter, "renter differs from the archived receipt"),
+        (nudge_band_rows, "baseline band rows changed"),
+    ],
+)
+def test_a_baseline_unlike_the_archived_receipt_stops_the_build(
+    tmp_path, edit, message
+):
+    with pytest.raises(RuntimeError, match=message):
+        build(
+            tmp_path,
+            [BASELINE],
+            argv=["--skip-standard-errors"],
+            archived_edit=edit,
+        )
     assert not (tmp_path / "grid.json").exists()
 
 
