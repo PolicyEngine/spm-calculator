@@ -559,10 +559,16 @@ def test_only_committed_inputs_write_the_receipt(receipt, monkeypatch):
     assert receipt.read_text() == "{}"
 
 
+def past_the_input_checks(*_, **__):
+    """Fail fast, instead of building from the real CE files."""
+    raise AssertionError("the build got past its input checks")
+
+
 def test_a_published_series_the_package_did_not_load_stops_the_build(
     receipt, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(builder, "loaded_threshold_series", lambda: {"x": 1})
+    monkeypatch.setattr(builder, "load_ce_quarter", past_the_input_checks)
     monkeypatch.setattr(
         sys, "argv", ["build", "--output", str(tmp_path / "other.json")]
     )
@@ -619,6 +625,7 @@ def test_a_published_series_in_another_order_stops_the_build(
     assert len(entry["segments"]) > 1
     entry["segments"] = dict(reversed(entry["segments"].items()))
     monkeypatch.setattr(builder, "loaded_threshold_series", lambda: document)
+    monkeypatch.setattr(builder, "load_ce_quarter", past_the_input_checks)
     monkeypatch.setattr(
         sys, "argv", ["build", "--output", str(tmp_path / "other.json")]
     )
