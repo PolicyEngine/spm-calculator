@@ -27,7 +27,8 @@ reads, committed byte for byte; the modules and CE bundles unchanged for
 the whole run; and no repository file loaded that the receipt does not
 hash. So that every module compiles from the source it hashes, the script
 restarts itself under ``python -B`` with an empty bytecode cache before it
-loads any, and only a run that reads no bytecode writes the receipt. These
+loads any, and only a run that reads no bytecode, and that loaded no hashed
+module before the builder hashed it, writes the receipt. These
 guards catch honest mistakes, not a process that edits files and restores
 them during the run.
 
@@ -82,69 +83,84 @@ def remove_empty_directory(path: str) -> None:
         os.rmdir(path)
 
 
+#: The interpreter's short options, as CPython's getopt reads them: those in
+#: the second string take a value, the rest of the option or the next word.
+PLAIN_FLAGS, VALUE_FLAGS = "bBdEhiIOPqRsStuvVx?", "cmWX"
+
+
 def started_as_this_script() -> bool:
     """Whether the interpreter's command line runs this file, with its args.
 
     Only then does rerunning that command line rerun the builder alone. A
     host that runs the builder as ``__main__``, such as ``runpy`` or
     IPython's ``%run``, has a command line of its own, which would rerun
-    the host.
+    the host. The interpreter's options are read left to right, as
+    CPython's getopt reads them; a command line read any other way counts
+    as a host's.
     """
-    arguments = sys.argv[1:]
-    end = len(sys.orig_argv) - len(arguments)
-    if end < 2 or sys.orig_argv[end:] != arguments:
-        return False
+    words, at, module = sys.orig_argv[1:], 0, None
+    while at < len(words) and module is None:
+        word = words[at]
+        if word == "--":
+            at += 1
+            break
+        if not word.startswith("-") or word == "-":
+            break
+        at += 1
+        if word.startswith("--"):
+            # The other long options print help and exit.
+            if word != "--check-hash-based-pycs" or at == len(words):
+                return False
+            at += 1
+            continue
+        for place, flag in enumerate(word[1:], start=2):
+            if flag not in PLAIN_FLAGS + VALUE_FLAGS:
+                return False
+            if flag in VALUE_FLAGS:
+                value = word[place:]
+                if not value:
+                    if at == len(words):
+                        return False
+                    value, at = words[at], at + 1
+                if flag == "c":
+                    return False
+                if flag == "m":
+                    # -m ends the interpreter's options.
+                    module = value
+                break
     spec = globals().get("__spec__")
-    if spec is not None:
-        options = sys.orig_argv[1 : end - 2]
-        if sys.orig_argv[end - 2 : end] != ["-m", spec.name]:
+    if module is not None:
+        if spec is None or module != spec.name:
             return False
     else:
-        options = sys.orig_argv[1 : end - 1]
+        if spec is not None or at == len(words) or words[at] == "-":
+            return False
         try:
-            if not os.path.samefile(sys.orig_argv[end - 1], __file__):
+            if not os.path.samefile(words[at], __file__):
                 return False
         except OSError:
             return False
-    # Everything before the script must be an option to the interpreter.
-    takes_value = False
-    for option in options:
-        if takes_value:
-            takes_value = False
-        elif option == "--check-hash-based-pycs":
-            takes_value = True
-        elif (
-            not option.startswith("-")
-            or option == "-"
-            or option.startswith("--")
-        ):
-            return False
-        else:
-            for at, flag in enumerate(option[1:], start=2):
-                if flag in "cm":
-                    return False
-                if flag in "WX":
-                    # -W and -X take the rest of the option, or the next.
-                    takes_value = at == len(option)
-                    break
-    return not takes_value
+        at += 1
+    return words[at:] == sys.argv[1:]
 
 
-def restart_without_bytecode() -> None:
+def restart_without_bytecode() -> str | None:
     """Rerun this script under ``python -B -X pycache_prefix=<empty dir>``.
 
     Run before any repository module loads; a run that already reads no
-    bytecode goes on as it is. The restarted run removes the directory
-    when it ends, and stops, instead of restarting again, if Python could
-    still read bytecode. A run that its command line did not start, such
-    as one inside another program, goes on as it is too, and only a run
-    that reads no bytecode writes the receipt.
+    bytecode goes on as it is. The restarted run stops, instead of
+    restarting again, if Python could still read bytecode; otherwise it
+    goes on and returns the directory, for startup to remove once it has
+    checked it (an exit before then removes it too). A run that its
+    command line did not start, such as one inside another program, goes
+    on as it is too, and only a run that reads no bytecode writes the
+    receipt.
     """
     made = os.environ.pop(FRESH_BYTECODE_CACHE, None)
     if made is not None and made == sys.pycache_prefix:
         atexit.register(remove_empty_directory, made)
     if reads_no_bytecode():
-        return
+        return made if made == sys.pycache_prefix else None
     if made is not None:
         raise SystemExit(
             "The builder restarted without cached bytecode, but Python can "
@@ -152,7 +168,7 @@ def restart_without_bytecode() -> None:
             "PYTHONPYCACHEPREFIX"
         )
     if not started_as_this_script():
-        return
+        return None
     prefix = tempfile.mkdtemp(prefix="build_ce_choice_ratios-pycache-")
     os.environ[FRESH_BYTECODE_CACHE] = prefix
     # The first -X pycache_prefix given wins, so this one overrides any
@@ -169,8 +185,7 @@ def restart_without_bytecode() -> None:
     )
 
 
-if __name__ == "__main__":
-    restart_without_bytecode()
+RESTART_CACHE = restart_without_bytecode() if __name__ == "__main__" else None
 
 import numpy as np
 import pandas as pd
@@ -228,10 +243,38 @@ def code_state() -> tuple[str, dict[str, str], list[str]]:
     return head, hashes, uncommitted
 
 
+def loaded_repository_modules() -> set[str]:
+    """Repository files of the loaded modules, outside any virtualenv.
+
+    A file here that ``CODE_PATHS`` lacks, such as an untracked package
+    shadowing a hashed module, ran without a digest in the receipt.
+    """
+    loaded = set()
+    for module in list(sys.modules.values()):
+        name = getattr(module, "__file__", None)
+        if not name:
+            continue
+        path = Path(name).resolve()
+        if ROOT in path.parents and "site-packages" not in path.parts:
+            loaded.add(path.relative_to(ROOT).as_posix())
+    return loaded
+
+
 # Read before the repository's modules load, so the hashes describe the
 # code that runs, and so a run that might read cached bytecode in place of
-# that code cannot write the receipt.
+# that code cannot write the receipt. A hashed module a program loaded
+# before the builder may hold other code than the file hashed now, from
+# bytecode or from before the checkout changed, so it stops the receipt.
 STARTUP_READS_NO_BYTECODE = reads_no_bytecode()
+if RESTART_CACHE is not None:
+    # Checked and empty: -B keeps Python from writing there, and a missing
+    # cache holds no bytecode either, so removing it now leaves nothing
+    # behind even if a signal ends the run.
+    remove_empty_directory(RESTART_CACHE)
+STARTUP_PRELOADED = sorted(
+    loaded_repository_modules()
+    & (set(CODE_PATHS) - {"scripts/build_ce_choice_ratios.py"})
+)
 STARTUP_CODE_STATE = code_state()
 
 from scripts.replicate_current_ce import KEEP
@@ -369,7 +412,7 @@ def unavailable_reason(target: int, cell: Cell, result) -> str | None:
     return result.unavailable
 
 
-#: The most symbolic links followed from one name, as on Linux.
+#: The most symbolic links one lookup follows, as on Linux.
 MAX_LINKS = 40
 
 
@@ -411,12 +454,13 @@ def places(name: str, directory: int | None = None) -> set[tuple]:
     An entry counts by its directory and its name's key, whether or not it
     exists, and by its own identity when it does, so another spelling, a
     hard link or a symbolic link, even a dangling one, shares a place with
-    the entry it leads to. ``name`` is relative to the open ``directory``,
-    or to the working directory when that is None.
+    the entry it leads to. It follows up to ``MAX_LINKS`` links, recording
+    the name the last of them leads to. ``name`` is relative to the open
+    ``directory``, or to the working directory when that is None.
     """
     found = set()
     path = name
-    for _ in range(MAX_LINKS):
+    for _ in range(MAX_LINKS + 1):
         head, tail = os.path.split(path)
         found.add(("name", *directory_place(head, directory), name_key(tail)))
         try:
@@ -430,17 +474,22 @@ def places(name: str, directory: int | None = None) -> set[tuple]:
     return found
 
 
-def is_receipt(directory: int, name: str) -> bool:
+def is_receipt(directory: int, name: str, receipt_dir: int) -> bool:
     """Whether ``name`` in the open ``directory`` names the receipt.
 
     Case- and normalization-insensitive file systems, hard links and
     symbolic links give the receipt's entry other names. ``name`` names
-    the receipt when it leads
-    through a place the receipt's path leads through, even if the file
-    there does not exist yet: a link to a receipt not yet built, or a
-    dangling link at the receipt's path that leads to ``name``.
+    the receipt when it leads through a place the receipt's name, in the
+    open ``receipt_dir`` the receipt is written through, leads through,
+    even if the file there does not exist yet: a link to a receipt not yet
+    built, or a dangling link at the receipt's path that leads to
+    ``name``. Looking the receipt up in that directory, not by its path,
+    keeps a link changed after it opened from moving the check away from
+    the write.
     """
-    return not places(name, directory).isdisjoint(places(str(OUTPUT)))
+    return not places(name, directory).isdisjoint(
+        places(OUTPUT.name, receipt_dir)
+    )
 
 
 def open_directory(path: Path, held: contextlib.ExitStack) -> int:
@@ -469,7 +518,9 @@ def write_in(directory: int, name: str, text: str) -> None:
         | getattr(os, "O_CLOEXEC", 0)
     )
     for _ in range(100):
-        staging = f".{name}.{os.urandom(6).hex()}.tmp"
+        # Eight characters, as mkstemp uses, so the staging name is no
+        # longer than mkstemp's would be.
+        staging = f".{name}.{os.urandom(4).hex()}.tmp"
         try:
             descriptor = os.open(staging, flags, 0o666, dir_fd=directory)
         except FileExistsError:
@@ -525,23 +576,6 @@ def loaded_threshold_series() -> dict:
     with the hashed bytes ties the digest to the values used.
     """
     return published_thresholds._threshold_data()
-
-
-def loaded_repository_modules() -> set[str]:
-    """Repository files of the loaded modules, outside any virtualenv.
-
-    A file here that ``CODE_PATHS`` lacks, such as an untracked package
-    shadowing a hashed module, ran without a digest in the receipt.
-    """
-    loaded = set()
-    for module in list(sys.modules.values()):
-        name = getattr(module, "__file__", None)
-        if not name:
-            continue
-        path = Path(name).resolve()
-        if ROOT in path.parents and "site-packages" not in path.parts:
-            loaded.add(path.relative_to(ROOT).as_posix())
-    return loaded
 
 
 def module_coverage_gaps() -> list[str]:
@@ -608,7 +642,7 @@ def main() -> None:
         # cannot move the write.
         output_dir = open_directory(output.parent, held)
         receipt_dir = open_directory(OUTPUT.parent, held)
-        committed = is_receipt(output_dir, output.name)
+        committed = is_receipt(output_dir, output.name, receipt_dir)
         if args.skip_standard_errors and committed:
             parser.error(
                 "--skip-standard-errors writes a diagnostic grid; give an "
@@ -617,9 +651,13 @@ def main() -> None:
         if committed:
             # Another name for the receipt names it too; write the receipt
             # itself.
-            build_grid(args, OUTPUT, receipt_dir, OUTPUT.name, committed)
+            build_grid(
+                args, OUTPUT, receipt_dir, OUTPUT.name, committed, receipt_dir
+            )
         else:
-            build_grid(args, output, output_dir, output.name, committed)
+            build_grid(
+                args, output, output_dir, output.name, committed, receipt_dir
+            )
 
 
 def build_grid(
@@ -628,11 +666,12 @@ def build_grid(
     output_dir: int,
     output_name: str,
     committed: bool,
+    receipt_dir: int,
 ) -> None:
     """Build the grid and write it to ``output_name`` in ``output_dir``.
 
     ``output`` is the path the run reports; ``committed`` says whether it
-    writes the receipt.
+    writes the receipt, which lives in the open ``receipt_dir``.
     """
     git_head, code_sha256, uncommitted = STARTUP_CODE_STATE
     if committed and uncommitted:
@@ -696,6 +735,13 @@ def build_grid(
             raise RuntimeError(
                 "The committed receipt needs every module compiled from its "
                 "source; run python scripts/build_ce_choice_ratios.py"
+            )
+        if STARTUP_PRELOADED:
+            raise RuntimeError(
+                "The committed receipt needs the builder to load its hashed "
+                "modules after hashing them, but these loaded first: "
+                + ", ".join(STARTUP_PRELOADED)
+                + "; run python scripts/build_ce_choice_ratios.py"
             )
 
     # Hash every bundle the loader can open before any quarter is parsed,
@@ -1009,7 +1055,7 @@ def build_grid(
             "The committed receipt needs the builder to load exactly its "
             "hashed code: " + ", ".join(gaps)
         )
-    if not committed and is_receipt(output_dir, output_name):
+    if not committed and is_receipt(output_dir, output_name, receipt_dir):
         raise RuntimeError(
             f"{output} names the committed receipt now; give another --output"
         )

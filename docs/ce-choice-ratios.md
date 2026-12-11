@@ -176,31 +176,43 @@ during the run.
 Python runs a module's cached bytecode when the cache records the source's
 size and modification second, so an edit that keeps both would leave
 bytecode running in place of the source the receipt hashes. Run as a
-script, as above, the builder therefore restarts itself under
+script, as above (any spelling of `python [options] [--] <script>` or
+`python [options] -m scripts.build_ce_choice_ratios` that CPython reads
+the same way), the builder therefore restarts itself under
 `python -B -X pycache_prefix=<new empty directory>` before it loads any
-repository module, so every module compiles from its source, and it
-removes that directory when it ends. A run already under `-B` with an
+repository module, so every module compiles from its source. The
+restarted run removes that directory once it has checked that it is
+empty, since `-B` keeps Python from writing there, so a signal that ends
+the run later leaves nothing behind. A run already under `-B` with an
 empty `PYTHONPYCACHEPREFIX` goes on without restarting. A run started any
 other way, such as through `runpy`, IPython's `%run` or an import that
 calls `main()`, does not restart, since rerunning its command line would
-rerun the program that started it; the builder refuses to write the
+rerun the program that started it. The builder refuses to write the
 receipt from such a run unless Python could read no bytecode when the
-repository's modules loaded.
+builder loaded, and no module the receipt hashes, other than the builder,
+had loaded before it: such a module may hold code from bytecode, or from
+before the checkout changed, that the receipt's hashes do not describe.
 
 The builder opens the destination's directory and the receipt's when it
-starts and writes through those handles: a new file, with the usual
-permissions (0644 under the default umask), created inside the directory
-and renamed into place, so renaming the directory or changing a link
-during the run cannot move the write. Any name for the receipt counts as
-the receipt: its path spelled in another case or another Unicode
-normalization (the builder ignores both on every file system, so on a
-case-sensitive one a name that differs only in case counts too), a hard
+starts and makes its checks and the write through those handles: a new
+file, with the usual permissions (0644 under the default umask), created
+inside the directory and renamed into place, so renaming the directory or
+changing a link during the run cannot move the write, nor move the check
+of whether the destination names the receipt away from the receipt the
+build would write. Any name for the receipt counts as the receipt: its
+file name spelled in another case or another Unicode normalization, a hard
 link, a symbolic link to it, even before it exists, or the place a
-symbolic link at the receipt's path leads, even a dangling one. Given such
-a name, the builder writes the receipt itself and reports the receipt's
-path. `--skip-standard-errors` drops the replicate runs, which take most
-of the time; its grid is a diagnostic, so the builder refuses to write it
-to any name for the receipt.
+symbolic link at the receipt's path leads, even a dangling one, after up
+to 40 links, as on Linux. The builder folds case and normalization on
+every file system, but only in the file name and, for a link to a place
+not made yet, in the names of directories that do not exist: an existing
+directory counts by its identity, so on a case-sensitive file system a
+file name that differs from the receipt's only in case counts as the
+receipt, while a directory spelled in another case is another directory.
+Given such a name, the builder writes the receipt itself and reports the
+receipt's path. `--skip-standard-errors` drops the replicate runs, which
+take most of the time; its grid is a diagnostic, so the builder refuses to
+write it to any name for the receipt.
 
 The committed-grid tests in `tests/test_ce_choices.py` check the receipt's
 records and structure. The receipt must list every module the builder
