@@ -105,6 +105,7 @@ class PolicyEngineSPMProvider:
     )
 
     def __post_init__(self):
+        from . import forecast_copy  # noqa: F401  (registers pickle and copy)
         from .rolling_forecast import SPMForecast
 
         if not isinstance(self.forecast, SPMForecast):

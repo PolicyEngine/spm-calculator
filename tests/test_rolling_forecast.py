@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from spm_calculator import SPMUnit
+from spm_calculator import SPMUnit, forecast_copy
 from spm_calculator.policyengine_adapter import PolicyEngineSPMProvider
 from spm_calculator.release import TENURES, canonical_bytes
 from spm_calculator.rolling_forecast import (
@@ -247,7 +247,18 @@ def test_forecast_is_immutable_and_accessors_return_copies():
         projection._json = b"changed"
 
 
-def test_forecast_pickle_round_trip():
+@pytest.fixture
+def no_live_forecasts(monkeypatch):
+    # Unpickle as a fresh process would, with no live forecast to reuse.
+    def clear():
+        monkeypatch.setattr(
+            forecast_copy, "_LIVE", type(forecast_copy._LIVE)()
+        )
+
+    return clear
+
+
+def test_forecast_pickle_round_trip(no_live_forecasts):
     document = example_document()
     as_of = document["information_date"]
     projection = SPMForecast.from_dict(
@@ -255,7 +266,11 @@ def test_forecast_pickle_round_trip():
     )
     assert SPMForecast.from_dict(projection.to_dict()) == projection
 
-    restored = pickle.loads(pickle.dumps(projection))
+    payload = pickle.dumps(projection)
+    no_live_forecasts()
+    restored = pickle.loads(payload)
+    assert restored is not projection
+    assert restored == projection
     assert restored.to_dict() == projection.to_dict()
     assert restored.forecast_id == projection.forecast_id
     assert restored.content_sha256 == projection.content_sha256
@@ -291,6 +306,23 @@ def test_forecast_pickle_round_trip():
 
     with pytest.raises(ValueError, match="information date"):
         restored.entry(year, as_of="2026-09-08")
+
+
+def test_unpickling_verifies_the_content_hash(no_live_forecasts):
+    projection = SPMForecast.from_dict(example_document())
+    restore, (digest, canonical_json) = forecast_copy._reduce(projection)
+    no_live_forecasts()
+    with pytest.raises(ValueError, match="expected_sha256"):
+        restore("0" * 64, canonical_json)
+    tampered = canonical_json.replace(b'"zero_real"', b'"zero_reak"', 1)
+    assert tampered != canonical_json
+    with pytest.raises(ValueError):
+        restore(digest, tampered)
+
+
+def test_unpickling_in_process_reuses_the_live_forecast():
+    projection = SPMForecast.from_dict(example_document())
+    assert pickle.loads(pickle.dumps(projection)) is projection
 
 
 @pytest.mark.parametrize("make_copy", [copy.copy, copy.deepcopy])
@@ -447,3 +479,28 @@ assert not any(m in sys.modules for m in ('numpy','pandas','policyengine','reque
         check=True,
         capture_output=True,
     )
+
+
+def test_building_a_provider_registers_forecast_copy_support(tmp_path):
+    # Importing the adapter changes no process-wide state; building a
+    # provider, which PolicyEngine systems hold, registers the support.
+    path = tmp_path / "forecast.json"
+    path.write_text(json.dumps(example_document()))
+    code = """
+import copy, copyreg, json, pickle, sys
+from spm_calculator.rolling_forecast import SPMForecast
+import spm_calculator.policyengine_adapter as adapter
+assert SPMForecast not in copyreg.dispatch_table
+forecast = SPMForecast.from_dict(json.loads(open(sys.argv[1]).read()))
+provider = adapter.PolicyEngineSPMProvider(forecast)
+assert SPMForecast in copyreg.dispatch_table
+assert copy.deepcopy(provider).forecast is forecast
+assert pickle.loads(pickle.dumps(provider)).forecast == forecast
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(path)],
+        cwd=Path(__file__).parents[1],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
