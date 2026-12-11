@@ -79,7 +79,9 @@ def test_parse_workbook_reads_a_footnoted_2025_column(tmp_path):
 
 
 def test_parse_workbook_fails_loudly_on_an_unknown_column(tmp_path):
-    path = _workbook(tmp_path / "thresholds.xlsx", ["2024", "2025 Preliminary"])
+    path = _workbook(
+        tmp_path / "thresholds.xlsx", ["2024", "2025 Preliminary"]
+    )
 
     with pytest.raises(ValueError, match="2025 Preliminary"):
         parse_workbook(path)
