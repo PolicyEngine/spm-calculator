@@ -80,8 +80,10 @@ leave-one-out effect measures the property-code rules as a whole.
 
 from __future__ import annotations
 
+import re
 import zipfile
 from dataclasses import asdict, dataclass, fields
+from decimal import Decimal
 from typing import Mapping, Optional
 
 import numpy as np
@@ -577,6 +579,86 @@ def numeric_keys(frame: pd.DataFrame, columns) -> pd.DataFrame:
     return out
 
 
+def _holds_booleans(cells: pd.Series) -> bool:
+    """Whether ``cells`` hold booleans, as pandas reads ``True`` and
+    ``False`` text: a boolean column, or, beside blanks, an object one.
+    :func:`pandas.to_numeric` keeps the first and reads the second's as 1
+    and 0, so neither stops it."""
+    if pd.api.types.is_bool_dtype(cells):
+        return True
+    return cells.dtype == object and bool(
+        cells.map(lambda cell: isinstance(cell, (bool, np.bool_))).any()
+    )
+
+
+#: Unit IDs must stay under this in absolute value: a float64 holds every
+#: whole number below it exactly, so an ID moves to int64 unchanged.
+_EXACT_IDS = 2**53
+
+#: Text a unit ID may be written in: an ASCII decimal numeral, spaces
+#: around it allowed. :class:`~decimal.Decimal` reads more, such as
+#: ``1_5`` as 15 and other scripts' digits, which pandas refuses.
+_NUMERAL = re.compile(
+    r"\s*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\s*"
+)
+
+
+def whole_ids(
+    values: pd.Series, what: str, error: type[Exception] = ValueError
+) -> np.ndarray:
+    """``values``, unit IDs such as ``NEWID``, as int64.
+
+    Raises ``error`` unless each ID is a whole number under 2**53 in
+    absolute value, so the cast changes no ID and no two IDs meet. A
+    bare cast would read ``NEWID`` 1.5 as unit 1. Text and
+    :class:`~decimal.Decimal` IDs are read exactly, as written, and the
+    ID is the number written: pandas' parser reads ``1.0000000000000001``
+    as 1 and ``7728619602461188.0`` as 7728619602461187. Other numbers
+    are checked as float64, so a fraction their parser has already
+    rounded away is past seeing.
+    """
+    message = f"{what} must be whole numbers under 2**53 in absolute value"
+    if _holds_booleans(values):
+        raise error(message)
+    ids = np.zeros(len(values), dtype=np.int64)
+    written = np.zeros(len(values), dtype=bool)
+    if not pd.api.types.is_numeric_dtype(values):
+        for position, cell in enumerate(values):
+            if isinstance(cell, (str, Decimal)):
+                number = _written_id(cell)
+                if number is None:
+                    raise error(message)
+                ids[position], written[position] = number, True
+    try:
+        parsed = pd.to_numeric(values[~written], errors="raise").to_numpy(
+            dtype=float, na_value=np.nan
+        )
+    except (TypeError, ValueError) as cause:
+        raise error(message) from cause
+    # NaN fails the first test and an infinity the second.
+    whole = (np.floor(parsed) == parsed) & (np.abs(parsed) < _EXACT_IDS)
+    if not whole.all():
+        raise error(message)
+    ids[~written] = parsed.astype(np.int64)
+    return ids
+
+
+def _written_id(cell: str | Decimal) -> int | None:
+    """``cell`` as the whole number it writes, read exactly, or ``None``
+    unless it writes one under 2**53 in absolute value."""
+    if isinstance(cell, str):
+        if not _NUMERAL.fullmatch(cell):
+            return None
+        cell = Decimal(cell)
+    # Ordering a NaN raises InvalidOperation, so is_finite comes first.
+    # The bound comes before int(), which would build any huge number.
+    if not cell.is_finite() or not -_EXACT_IDS < cell < _EXACT_IDS:
+        return None
+    if cell != cell.to_integral_value():
+        return None
+    return int(cell)
+
+
 #: EXPN property classes, as small integer codes.
 EXPN_CLASSES = (
     "none",
@@ -862,20 +944,20 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         UCC 790240 and 80 percent of 790210 (``None`` elsewhere).
 
     Raises:
-        ValueError: On a missing source, a quarter outside
-            :data:`COVERAGE`, a repeated ``NEWID``, a record for a unit not
-            in ``fmli``, a nonfinite cost, summary text that is neither a
-            number nor blank, a nonfinite gap or a summary the records
-            miss, a record of a :data:`LEAF_UCCS` UCC in an EXPN section
-            that fails to link, a property number that is not a whole
-            number from 1 up, an EXPN code outside the dictionary (whole
-            property numbers above its 06 allowed, see
-            :func:`expn_classes`), a shelter or utility record from a
-            section outside
-            :data:`EXPN_SECTIONS` and :data:`OTHER_SECTIONS`, an apparel
-            record or summary :func:`_apparel_records` refuses, or, on a
-            vintage B file, a unit whose UCC 790240 misses 80 percent of
-            its 790210.
+        ValueError: On a missing source, a quarter outside :data:`COVERAGE`, an
+            FMLI or record ``NEWID`` that :func:`whole_ids` refuses (FMLI's as
+            read, a record's as the file writes it), a repeated ``NEWID``, a
+            record for a unit not in ``fmli``, a nonfinite cost, summary text
+            that is neither a number nor blank (``True`` and ``False``
+            included), a nonfinite gap or a summary the records miss, a record
+            of a :data:`LEAF_UCCS` UCC in an EXPN section that fails to link, a
+            property number that is not a whole number from 1 up, an EXPN code
+            outside the dictionary (whole property numbers above its 06
+            allowed, see :func:`expn_classes`), a shelter or utility record
+            from a section outside :data:`EXPN_SECTIONS` and
+            :data:`OTHER_SECTIONS`, an apparel record or summary
+            :func:`_apparel_records` refuses, or, on a vintage B file, a unit
+            whose UCC 790240 misses 80 percent of its 790210.
     """
     source = fmli.attrs.get("source") or {}
     bundle, member = source.get("bundle_path"), source.get("member")
@@ -889,11 +971,12 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         raise ValueError(f"{member}: expected one collection quarter")
     year, quarter = (int(v) for v in collection.iloc[0])
     table = LEAF_UCCS[vintage(year, quarter)]
-    newids = pd.to_numeric(fmli["NEWID"], errors="raise")
+    newids = pd.Series(
+        whole_ids(fmli["NEWID"], f"{member}: NEWIDs"), index=fmli.index
+    )
     if not newids.is_unique:
         raise ValueError(f"{member}: NEWID repeats")
     leaf_of = {ucc: leaf for leaf, uccs in table.items() for ucc in uccs}
-    newids = newids.astype(np.int64)
     with zipfile.ZipFile(bundle) as archive:
         target = mtbi_member(member)
         with archive.open(target) as handle:
@@ -903,18 +986,23 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
                 dtype=str,
                 low_memory=False,
             )
+        # whole_ids reads NEWIDs as the file writes them: numeric_keys'
+        # floats would read 1.0000000000000001 as unit 1.
+        written = mtbi["NEWID"]
         mtbi = numeric_keys(mtbi, [*_KEYS, "UCC"])
         apparel, apparel_check = _apparel_records(
-            mtbi, newids, fmli, member, year, quarter
+            mtbi.assign(NEWID=written), newids, fmli, member, year, quarter
         )
-        mtbi = mtbi.loc[mtbi["UCC"].isin(list(leaf_of))].reset_index(drop=True)
+        kept = mtbi["UCC"].isin(list(leaf_of)).to_numpy()
+        mtbi = mtbi.loc[kept].reset_index(drop=True)
+        written = written.loc[kept].reset_index(drop=True)
         classes, expn_check = expn_classes(archive, bundle_year, year, quarter)
     cost = pd.to_numeric(mtbi["COST"], errors="raise").to_numpy(dtype=float)
     if not np.isfinite(cost).all():
         raise ValueError(f"{target}: costs must be finite")
     if mtbi["NEWID"].isna().any():
         raise ValueError(f"{target}: a record lacks its NEWID")
-    record_unit = mtbi["NEWID"].to_numpy(dtype=np.int64)
+    record_unit = whole_ids(written, f"{target}: NEWIDs")
     unknown = pd.Index(record_unit).difference(pd.Index(newids.to_numpy()))
     if len(unknown):
         raise ValueError(
@@ -1080,20 +1168,22 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 def _summary_amount(fmli: pd.DataFrame, column: str, member: str) -> pd.Series:
     """An FMLI summary column as numbers, a blank cell as zero.
 
-    Any other text stops the loader. FMLI comes from
+    Any other text stops the loader, ``True`` and ``False`` among it,
+    though pandas reads those as booleans. FMLI comes from
     :func:`spm_calculator.ce_threshold.load_ce_quarter`, which reads it
     with pandas' default missing-value list and feeds every receipt, so we
     leave it as it is: ``NA``, ``NULL`` and pandas' other missing-value
     spellings arrive as blanks and read as zero. In the 2014Q2-2025Q1
     files every summary cell these checks read is a number.
     """
+    message = f"{member}: {column} must contain numeric values or blanks"
+    if _holds_booleans(fmli[column]):
+        raise ValueError(message)
     cells = fmli[column].replace(r"^\s*$", np.nan, regex=True)
     try:
         return pd.to_numeric(cells, errors="raise").fillna(0.0)
     except ValueError as error:
-        raise ValueError(
-            f"{member}: {column} must contain numeric values or blanks"
-        ) from error
+        raise ValueError(message) from error
 
 
 def _apparel_records(
@@ -1116,7 +1206,8 @@ def _apparel_records(
 
     Raises:
         ValueError: On a missing summary column, nonnumeric summary text,
-            a nonfinite cost or gap, a unit not in ``newids``, a record of
+            a nonfinite cost or gap, a record ``NEWID`` that
+            :func:`whole_ids` refuses, a unit not in ``newids``, a record of
             an apparel code the quarter's lists leave out, or a unit whose
             summary the codes miss.
     """
@@ -1133,8 +1224,9 @@ def _apparel_records(
             f"{member}: apparel records carry UCCs {stray}, which the "
             "quarter's lists leave out"
         )
+    unit = whole_ids(rows["NEWID"], f"{member}: apparel record NEWIDs")
     units = pd.Index(newids.to_numpy())
-    position = units.get_indexer(rows["NEWID"].to_numpy(dtype=np.int64))
+    position = units.get_indexer(unit)
     if (position < 0).any():
         raise ValueError(f"{member}: apparel records name unknown units")
 
@@ -1174,7 +1266,7 @@ def _apparel_records(
         {
             "ce_year": np.int16(year),
             "ce_quarter": np.int8(quarter),
-            "NEWID": rows["NEWID"].to_numpy(dtype=np.int64)[out],
+            "NEWID": unit[out],
             "UCC": ucc[out].astype(np.int32),
             "leaf": pd.Categorical(
                 [APPAREL_LEAF] * int(out.sum()), categories=LEAVES

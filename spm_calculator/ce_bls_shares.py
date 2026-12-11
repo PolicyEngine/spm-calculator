@@ -195,6 +195,11 @@ HOME_EQUITY_INPUTS = tuple(
 #: Dollars of disagreement :func:`read_home_equity` accepts between a unit's
 #: MTBI records and the FMLI summary they sum.
 MTBI_TOLERANCE = 0.01
+#: The reference years (``REF_YR``) :func:`read_home_equity` accepts: wide
+#: enough for any CE file (2014 to 2025 in the 2014Q2-2025Q1 files) and
+#: narrow enough that the month index ``REF_YR * 12 + REF_MO`` stays far
+#: inside int64. A whole ``REF_YR`` of 2019 + 2**62 would wrap to 2019.
+REF_YEARS = (1, 9999)
 #: Amounts the replication's shelter holds beyond BLS's written
 #: definition, or food beyond it, with the columns that hold each.
 _REMOVED_PAIRS = {**_FMLI_REMOVED_PAIRS, **HOME_EQUITY_COLUMNS}
@@ -823,6 +828,7 @@ def read_home_equity(
             a ``NEWID`` repeats, a record names a unit not in ``fmli``, a
             cost or reference date does not parse as a finite number, a
             reference year or month is not a whole number, a reference
+            year falls outside :data:`REF_YEARS` (1 to 9999), a reference
             month falls outside 1 to 12, a reference date falls outside
             the two quarters, or a unit's records miss a summary by more
             than ``tolerance``.
@@ -865,6 +871,9 @@ def read_home_equity(
     ref_month = values["REF_MO"].to_numpy()
     if (ref_year != np.floor(ref_year)).any():
         raise ValueError(f"{target}: REF_YR must be a whole number")
+    first, last = REF_YEARS
+    if ((ref_year < first) | (ref_year > last)).any():
+        raise ValueError(f"{target}: REF_YR must be from {first} to {last}")
     if (ref_month != np.floor(ref_month)).any():
         raise ValueError(f"{target}: REF_MO must be a whole number")
     if ((ref_month < 1) | (ref_month > 12)).any():

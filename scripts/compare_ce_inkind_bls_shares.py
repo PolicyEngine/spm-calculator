@@ -128,6 +128,7 @@ from spm_calculator.ce_detailed_items import (
     sample_item_totals,
     tag_records,
     vintage,
+    whole_ids,
     window_records,
 )
 from spm_calculator.ce_inkind import (
@@ -883,9 +884,12 @@ def code_42_counts(fmli: pd.DataFrame, records: pd.DataFrame) -> dict:
 
     Raises:
         RuntimeError: If a unit's ``CUTENURE`` falls in no group of
-            :data:`CODE_42_GROUPS`, a ``NEWID`` repeats, a record names a
-            unit not in ``fmli``, or code 42 and the rented-vacation class
-            disagree on a record.
+            :data:`CODE_42_GROUPS`, a ``NEWID`` in ``fmli`` or ``records``
+            is not a whole number under 2**53 in absolute value as
+            :func:`~spm_calculator.ce_detailed_items.whole_ids` reads it
+            (text as written; so a record of unit 1 can't meet unit 1.5),
+            a ``NEWID`` repeats, a record names a unit not in ``fmli``, or
+            code 42 and the rented-vacation class disagree on a record.
     """
     tenure = pd.to_numeric(fmli["CUTENURE"], errors="coerce").to_numpy()
     groups = {
@@ -896,12 +900,15 @@ def code_42_counts(fmli: pd.DataFrame, records: pd.DataFrame) -> dict:
             f"CUTENURE codes outside {CODE_42_GROUPS} in the code-42 counts"
         )
     groups = {"all": np.ones(len(fmli), dtype=bool), **groups}
-    units = pd.Index(
-        pd.to_numeric(fmli["NEWID"], errors="raise").to_numpy(dtype=np.int64)
-    )
+
+    def ids(frame: pd.DataFrame, side: str) -> np.ndarray:
+        what = f"{side} NEWIDs in the code-42 counts"
+        return whole_ids(frame["NEWID"], what, RuntimeError)
+
+    units = pd.Index(ids(fmli, "FMLI"))
     if not units.is_unique:
         raise RuntimeError("NEWID repeats in the code-42 counts")
-    row = units.get_indexer(records["NEWID"].to_numpy(dtype=np.int64))
+    row = units.get_indexer(ids(records, "record"))
     if (row < 0).any():
         raise RuntimeError("records name units not in the code-42 counts")
     code = records["whatprop"].to_numpy()

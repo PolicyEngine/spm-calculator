@@ -1156,6 +1156,23 @@ def test_home_equity_rejects_malformed_reference_dates(
         read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
 
 
+@pytest.mark.parametrize("ref_year", [2019 + 2**62, 0, 10_000])
+def test_home_equity_rejects_reference_years_outside_its_range(
+    tmp_path, ref_year
+):
+    """A whole REF_YR of 2019 + 2**62 reads back as int64, and its month
+    index wraps in int64 to April 2019's, the record's own month, so
+    without the range the record would reconcile."""
+    fmli, mtbi = _mortgage_fixture()
+    assert ce_bls_shares.REF_YEARS == (1, 9999)
+    mtbi.loc[5, "REF_YR"] = ref_year
+    assert mtbi["REF_YR"].dtype == np.int64
+    years = np.array([2019, 2019 + 2**62], dtype=np.int64)
+    assert np.all(years * 12 + 4 - 1 == 2019 * 12 + 3)
+    with pytest.raises(ValueError, match="REF_YR must be from 1 to 9999"):
+        read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
+
+
 def test_home_equity_needs_its_source():
     fmli, _ = _mortgage_fixture()
     with pytest.raises(ValueError, match="attrs"):

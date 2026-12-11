@@ -7,8 +7,10 @@ seeded random records for the build's properties.
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import zipfile
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -549,6 +551,198 @@ def test_reproduction_rejects_nonnumeric_summary_text(tmp_path, column):
         ValueError, match=rf"{column} must contain numeric values or blanks"
     ):
         load_detailed_items(hand_bundle(tmp_path, fmli=fmli))
+
+
+@pytest.mark.parametrize(
+    "cells, read_as", [(["False"] * 3, bool), (["False", "", ""], object)]
+)
+@pytest.mark.parametrize("column", ["MRPINSCQ", "APPARPQ"])
+def test_reproduction_rejects_true_false_summary_text(
+    tmp_path, column, cells, read_as
+):
+    """pandas reads a column of ``False`` text as booleans, or beside blanks
+    as an object column, and ``pd.to_numeric`` keeps the first and reads
+    the second as 0. No hand unit holds maintenance (the main check) or
+    apparel (the apparel check), so ``False`` read as zero would pass."""
+    text = hand_fmli().assign(**{column: cells}).to_csv(index=False)
+    # As load_ce_quarter reads FMLI: pandas' defaults.
+    fmli = pd.read_csv(io.StringIO(text))
+    assert fmli[column].dtype == read_as
+    with pytest.raises(
+        ValueError, match=rf"{column} must contain numeric values or blanks"
+    ):
+        load_detailed_items(hand_bundle(tmp_path, fmli=fmli))
+
+
+def test_the_hand_fmli_read_from_text_passes(tmp_path):
+    """The round trip above changes nothing else the loader reads."""
+    fmli = pd.read_csv(io.StringIO(hand_fmli().to_csv(index=False)))
+    _, check = load_detailed_items(hand_bundle(tmp_path, fmli=fmli))
+    assert check["largest_unit_gap_dollars"]["MRPINS"] == 0.0
+    assert check["apparel"]["largest_unit_gap_dollars"] == 0.0
+
+
+#: The meals-as-pay record: its section has no EXPN file, so a NEWID of
+#: 1.5 there still joins nothing.
+MEALS_AS_PAY = RECORDS.index((1, 5, 1, "MIS", 800700, 20.0))
+#: NEWID text with a fraction finer than a float64 holds: read as a
+#: float, each is unit 1.
+FINE_FRACTIONS = ["1.0000000000000001", "0.99999999999999999"]
+
+
+@pytest.mark.parametrize("bad", [1.5, *FINE_FRACTIONS])
+@pytest.mark.parametrize(
+    "side, match",
+    [
+        ("fmli", r"fmli193\.csv: NEWIDs must be whole numbers"),
+        ("record", r"mtbi193\.csv: NEWIDs must be whole numbers"),
+        ("apparel", r"apparel record NEWIDs must be whole numbers"),
+    ],
+)
+def test_the_loader_stops_on_a_newid_that_is_not_whole(
+    tmp_path, side, match, bad
+):
+    """A bare int64 cast reads NEWID 1.5 as unit 1, so unit 1's records
+    would count against unit 1.5, or a record of unit 1.5 against unit 1:
+    the summaries would still reproduce. MTBI ``NEWID`` text read as
+    floats would do the same with :data:`FINE_FRACTIONS`, so the loader
+    checks it as the file writes it."""
+    fmli, records = hand_fmli(), list(RECORDS)
+    if side == "fmli":
+        fmli["NEWID"] = [bad, 2, 3]
+    elif side == "record":
+        records[MEALS_AS_PAY] = (bad, 5, 1, "MIS", 800700, 20.0)
+    else:
+        # A shirt, outside the 2019Q3 apparel summary.
+        records.append((bad, 10, 1, "CLA", APPAREL_SHIRT_UCCS[0], 40.0))
+    with pytest.raises(ValueError, match=match):
+        load_detailed_items(hand_bundle(tmp_path, fmli=fmli, records=records))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        1.5,
+        np.inf,
+        -np.inf,
+        np.nan,
+        2**53,
+        -(2**53),
+        2**53 + 1,
+        "1x",
+        True,
+        *FINE_FRACTIONS,
+        "4503599627370495.5",
+        "15e-1",
+        str(2**53),
+        str(-(2**53)),
+        "1_5",
+        "١",
+        "Infinity",
+        Decimal(FINE_FRACTIONS[0]),
+        Decimal("NaN"),
+        Decimal("sNaN"),
+        Decimal("Infinity"),
+    ],
+)
+def test_whole_ids_refuse_what_a_cast_would_change(bad):
+    """``2**53 + 1`` reads as the float ``2**53``, so the bound is strict.
+    Text is read as written: pandas reads :data:`FINE_FRACTIONS` as 1 and
+    ``4503599627370495.5``, which a float64 holds, as ``2**52 - 1``. A
+    Decimal is read as it stands, not as a float. Text must be an ASCII
+    numeral, as pandas would read it: Python's Decimal reads ``1_5`` as
+    15 and the Arabic-Indic digit one as 1. A Decimal NaN must raise the
+    caller's error, not decimal's."""
+    with pytest.raises(RuntimeError, match="unit IDs must be whole numbers"):
+        items.whole_ids(pd.Series([1, 2, bad]), "unit IDs", RuntimeError)
+
+
+#: Unit 1's NEWID near 2**53, where pandas' parser moves whole IDs written
+#: with a point: it reads ``7728619602461188.0``, the next unit, as this
+#: one, and ``4378950860017470.0`` as 4378950860017470.5.
+BIG_UNIT = 7728619602461187
+BIG_TEXTS = [
+    f"{BIG_UNIT + 1}.0",
+    "4378950860017470.0",
+    "77286196024611.88e2",
+    f"{2**53 - 1}",
+    f"-{2**53 - 1}.000",
+]
+
+
+@pytest.mark.parametrize("dtype", [object, str])
+@pytest.mark.parametrize("text", BIG_TEXTS)
+def test_whole_ids_take_the_id_the_text_writes(text, dtype):
+    ids = items.whole_ids(pd.Series(["1", text], dtype=dtype), "unit IDs")
+    assert ids.dtype == np.int64
+    assert ids.tolist() == [1, int(Decimal(text))]
+
+
+def test_whole_ids_take_the_id_a_decimal_holds():
+    ids = items.whole_ids(
+        pd.Series([1, Decimal(BIG_TEXTS[0]), "2"]), "unit IDs"
+    )
+    assert ids.tolist() == [1, BIG_UNIT + 1, 2]
+
+
+def renumbered_bundle(tmp_path, unit, records):
+    """The hand bundle with unit 1 renumbered ``unit`` in FMLI, EXPN and
+    ``records``, the MTBI records."""
+    fmli = hand_fmli()
+    fmli["NEWID"] = [unit, 2, 3]
+    expn = {
+        stem: table.assign(NEWID=table["NEWID"].replace(1, unit))
+        for stem, table in expn_tables().items()
+    }
+    records = [(unit if r[0] == 1 else r[0], *r[1:]) for r in records]
+    return hand_bundle(tmp_path, fmli=fmli, expn=expn, records=records)
+
+
+@pytest.mark.parametrize(
+    "side, match",
+    [
+        ("record", r"mtbi193\.csv: 1 units with records are not in"),
+        ("apparel", r"apparel records name unknown units"),
+    ],
+)
+def test_the_loader_reads_long_newid_text_as_written(tmp_path, side, match):
+    """Read by pandas' parser, a record of the unit after :data:`BIG_UNIT`,
+    written with a point, would join :data:`BIG_UNIT`."""
+    records, text = list(RECORDS), f"{BIG_UNIT + 1}.0"
+    if side == "record":
+        records[MEALS_AS_PAY] = (text, 5, 1, "MIS", 800700, 20.0)
+    else:
+        records.append((text, 10, 1, "CLA", APPAREL_SHIRT_UCCS[0], 40.0))
+    with pytest.raises(ValueError, match=match):
+        load_detailed_items(renumbered_bundle(tmp_path, BIG_UNIT, records))
+
+
+def test_the_loader_keeps_a_whole_newid_written_with_a_point(tmp_path):
+    """pandas' parser reads this unit's ID, written with a point, as a
+    fraction."""
+    unit, records = 4378950860017470, list(RECORDS)
+    records[MEALS_AS_PAY] = (f"{unit}.0", 5, 1, "MIS", 800700, 20.0)
+    out, check = load_detailed_items(
+        renumbered_bundle(tmp_path, unit, records)
+    )
+    assert out.loc[out["UCC"] == 800700, "NEWID"].tolist() == [unit]
+    assert check["largest_unit_gap_dollars"]["FDMAP"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [1, 2, 2**53 - 1],
+        [1.0, 2.0, -3.0],
+        ["1", "2", " 3 "],
+        ["1.0", "1e1", "-0", "+4"],
+        [1, "2", 3.0],
+    ],
+)
+def test_whole_ids_keep_every_whole_id(values):
+    ids = items.whole_ids(pd.Series(values), "unit IDs")
+    assert ids.dtype == np.int64
+    assert ids.tolist() == [int(float(v)) for v in values]
 
 
 @pytest.mark.parametrize("blank", [np.nan, "", " "])
@@ -2044,6 +2238,37 @@ def test_the_code_42_counts_stop_on_what_they_cannot_place():
         code_42_counts(
             pd.concat([CODE_42_UNITS, CODE_42_UNITS.iloc[[0]]]), records
         )
+
+
+@pytest.mark.parametrize("bad", [1.5, np.inf, np.nan, *FINE_FRACTIONS])
+@pytest.mark.parametrize("side", ["FMLI", "record"])
+def test_the_code_42_counts_stop_on_a_newid_that_is_not_whole(side, bad):
+    """A bare int64 cast reads NEWID 1.5 as unit 1, so unit 1's records
+    would count against unit 1.5, or a record of unit 1.5 against unit 1;
+    text read as a float would do the same with :data:`FINE_FRACTIONS`."""
+    from scripts.compare_ce_inkind_bls_shares import code_42_counts
+
+    units, records = CODE_42_UNITS, code_42_records(CODE_42_RECORDS)
+    if side == "FMLI":
+        units = units.assign(NEWID=units["NEWID"].replace(1, bad))
+    else:
+        records = records.assign(NEWID=records["NEWID"].replace(1, bad))
+    match = f"{side} NEWIDs in the code-42 counts must be whole"
+    with pytest.raises(RuntimeError, match=match):
+        code_42_counts(units, records)
+
+
+def test_the_code_42_counts_read_newid_text_as_written():
+    """Read by pandas' parser, the FMLI unit after :data:`BIG_UNIT`,
+    written with a point, would meet :data:`BIG_UNIT`'s records."""
+    from scripts.compare_ce_inkind_bls_shares import code_42_counts
+
+    units = CODE_42_UNITS.astype({"NEWID": object})
+    units.loc[units["NEWID"] == 1, "NEWID"] = f"{BIG_UNIT + 1}.0"
+    records = code_42_records(CODE_42_RECORDS)
+    records = records.assign(NEWID=records["NEWID"].replace(1, BIG_UNIT))
+    with pytest.raises(RuntimeError, match="records name units not in"):
+        code_42_counts(units, records)
 
 
 def test_the_code_42_counts_read_the_loaders_codes(tmp_path):
