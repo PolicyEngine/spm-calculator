@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import pickle
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from spm_calculator import SPMUnit
+from spm_calculator.policyengine_adapter import PolicyEngineSPMProvider
 from spm_calculator.release import TENURES, canonical_bytes
 from spm_calculator.rolling_forecast import (
     SPMForecast,
@@ -243,6 +245,94 @@ def test_forecast_is_immutable_and_accessors_return_copies():
     ]["thin_support"]
     with pytest.raises(AttributeError):
         projection._json = b"changed"
+
+
+def test_forecast_pickle_round_trip():
+    document = example_document()
+    as_of = document["information_date"]
+    projection = SPMForecast.from_dict(
+        document, expected_sha256=document["content_sha256"], as_of=as_of
+    )
+    assert SPMForecast.from_dict(projection.to_dict()) == projection
+
+    restored = pickle.loads(pickle.dumps(projection))
+    assert restored.to_dict() == projection.to_dict()
+    assert restored.forecast_id == projection.forecast_id
+    assert restored.content_sha256 == projection.content_sha256
+    assert restored.default_scenario == projection.default_scenario
+    assert restored.years == projection.years
+
+    year = 2026
+    selection = {"scenario": "zero_real", "as_of": as_of}
+    area = {"kind": "metro", "geoid": "A"}
+    assert restored.entry(year, **selection) == projection.entry(
+        year, **selection
+    )
+    assert restored.areas_for_year(
+        year, **selection
+    ) == projection.areas_for_year(year, **selection)
+    assert restored.resolve_county(
+        year, "01001", **selection
+    ) == projection.resolve_county(year, "01001", **selection)
+    assert restored.geography_factor(
+        year, "renter", **area, **selection
+    ) == projection.geography_factor(year, "renter", **area, **selection)
+
+    threshold = projection.calculate_unit(unit(), **selection)["threshold"]
+    for resources, is_in_poverty in (
+        (None, None),
+        (threshold - 1, True),
+        (threshold, False),
+    ):
+        family = unit(resources=resources)
+        result = restored.calculate_unit(family, **selection)
+        assert result == projection.calculate_unit(family, **selection)
+        assert result["is_in_poverty"] is is_in_poverty
+
+    with pytest.raises(ValueError, match="information date"):
+        restored.entry(year, as_of="2026-09-08")
+
+
+@pytest.mark.parametrize("make_copy", [copy.copy, copy.deepcopy])
+def test_forecast_copy_reuses_immutable_instance(make_copy):
+    projection = SPMForecast.from_dict(example_document())
+    assert make_copy(projection) is projection
+
+
+def test_deepcopy_container_reuses_forecast():
+    projection = SPMForecast.from_dict(example_document())
+    container = {"forecast": projection}
+    copied = copy.deepcopy(container)
+    assert copied is not container
+    assert copied["forecast"] is projection
+
+
+def test_provider_pickle_and_deepcopy_preserve_calculation():
+    projection = SPMForecast.from_dict(example_document())
+    provider = PolicyEngineSPMProvider(
+        projection, scenario="zero_real", as_of="2026-09-09"
+    )
+    inputs = {
+        "year": 2026,
+        "adults": 2,
+        "children": 2,
+        "tenure": "renter",
+        "county_fips": "01001",
+    }
+    result = provider.calculate_unit(**inputs)
+
+    restored = pickle.loads(pickle.dumps(provider))
+    copied = copy.deepcopy(provider)
+    assert restored == copied == provider
+    assert copied.forecast is projection
+    assert (
+        restored.provenance() == copied.provenance() == provider.provenance()
+    )
+    assert (
+        restored.calculate_unit(**inputs)
+        == copied.calculate_unit(**inputs)
+        == result
+    )
 
 
 @pytest.mark.parametrize(

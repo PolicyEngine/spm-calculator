@@ -420,6 +420,16 @@ class SPMForecast:
         )
         return obj
 
+    def __reduce__(self):
+        # Rebuild the immutable indexes from the validated forecast document.
+        return type(self).from_dict, (self.to_dict(),)
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
     def to_dict(self):
         return json.loads(self._json)
 
