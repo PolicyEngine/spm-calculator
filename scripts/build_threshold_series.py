@@ -161,8 +161,12 @@ PACKAGE_LEGACY_0_3 = {
 
 # A year column label: a year, optionally "Published" or "Revised" (2019
 # only), optionally followed by a footnote number. BLS added footnote 5 to
-# the 2025 column on 2026-09-24, so the label now reads "2025 5".
-_COLUMN_LABEL = re.compile(r"(\d{4})(?: (Published|Revised))?(?: \d{1,2})?")
+# the 2025 column on 2026-09-24, so the label now reads "2025 5". ASCII
+# digits only: "\d" would also take, say, fullwidth digits, which the
+# drift checker's int() reads as the same year as an ASCII label.
+_COLUMN_LABEL = re.compile(
+    r"([0-9]{4})(?: (Published|Revised))?(?: [0-9]{1,2})?"
+)
 
 
 def column_label(label: object) -> str:
