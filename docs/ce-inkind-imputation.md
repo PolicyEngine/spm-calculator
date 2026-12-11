@@ -965,17 +965,21 @@ since its sets are unchecked. The check compares sums, so it can't show a UCC
 the sets miss whose records net to zero in every unit, or one no FMLI summary
 sums.
 
-**Property codes.** Each MTBI record names its expenditure section, and the
-section's EXPN file says which property the outlay was for: the rent
+**Property codes.** For the UCCs in the reproduction sets above (`LEAF_UCCS`
+in `spm_calculator/ce_detailed_items.py`), in the sections we read, the MTBI
+record names its expenditure section and the section's EXPN file says
+which property the outlay was for. The join covers the rent
 section's `SAMP_UN` flag, which separates the rented quarters the CE
 interviewed (Part A) from other rented units (Part B), the utility section's
 property (`WHATPROP`), the owned-property sections' property codes (`OWNY*`:
 current home, former home, vacation home, land, business property), and the
 repair and insurance sections' property numbers, which take the code of the
-owned property they name. Every record in these sections links to its EXPN row
-in every quarter, and the loader stops on one that doesn't, on a code outside
-the dictionary (property numbers above its 06 aside), and on a shelter or utility record from a section we have not
-tabulated. Shelter and utility records from the other sections (such as trips,
+owned property they name. Every record of those UCCs in these sections links
+to its EXPN row in every quarter. The loader stops on such a record that fails
+to link, a property number that isn't a whole number from 01 up (numbers above
+the dictionary's 06 are allowed), any other code outside the dictionary, or a
+shelter or utility record from a section we have yet to
+tabulate. Shelter and utility records from the other sections (such as trips,
 home supplies and the 2024Q2 housing section) carry no property code we read, so
 only the UCC rules reach them; the receipt reports their records and dollars
 (`shelter_and_utility_records_outside_expn_sections`). Garner and
@@ -1048,7 +1052,8 @@ ones. Of the 8,502 utility records coded 42, rent-free units hold 4,325. A utili
 record coded 42 appears in 710 of the 3,528 rent-free unit-quarters (201 in
 1,000), against 816 of the 237,938 owners' and renters' (3 in 1,000). Of the 710,
 650 report no utility coded 43 or 40 ("Rented sample unit"), 57 report one coded
-43 and 3 report one coded 40. `rent_free_vacation_code_dropped` drops every
+43 and 3 report one coded 40. The components receipt holds these counts
+(`item_level.utility_code_42_counts`). `rent_free_vacation_code_dropped` drops every
 rent-free unit's utility-section records coded 42, as the code's label reads, and `rent_free_unowned_code_dropped` treats 43 and 99
 as another property. Both keep rent-free units in the sample.
 

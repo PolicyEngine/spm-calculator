@@ -29,7 +29,9 @@ composite CPI and with BLS's FCSUti index, and records:
   ``fcsuti_bls_definition`` run with each clothing alternative; and one
   cumulative path from the broad run to the main run, each at three stages
   (out-of-pocket, with home internet, with in-kind benefits), in the order
-  the receipt's ``item_level.cumulative.order`` lists.
+  the receipt's ``item_level.cumulative.order`` lists;
+- the unweighted counts behind the rent-free units' code-42 assumption
+  (``item_level.utility_code_42_counts``).
 
 The in-band means must reproduce every threshold. The runs with the
 replication's own definitions must match
@@ -107,6 +109,7 @@ from spm_calculator.ce_detailed_items import (
     APPAREL_BREAK,
     APPAREL_LEAF,
     APPAREL_TEN_UCCS,
+    EXPN_CLASSES,
     FORMER_HOME_DROPPED,
     GROCERY_QUESTION_START,
     ITEM_FRAME_COLUMNS,
@@ -391,7 +394,7 @@ LIMITATIONS = [
     "The archived replication excludes home internet, and the canonical forecast, nowcast and projections exclude it until the forecast is next rebuilt, which is a separate change",
     "We estimate imputation uncertainty from the implicate spread and sampling uncertainty in ce_replicate_uncertainty_2019_2025.json",
     "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), a vacation home (OWNY 300, or WHATPROP 42 outside rent-free units), another rented unit, a property neither owned nor rented, land or a business property leave, apart from a rent-free unit's own-home codes in the next limitation; the main run counts renters' utilities for the current residence only, a departure from Garner and Munoz (2021, footnote 1), who count them for any property but a rented vacation home; renter_utilities_garner2021 reports that reading, under which renters' utilities stay for any property but a rented vacation home (UCC suffix 4 or WHATPROP 42), while owners' utilities, and rent-free units' former-home and other-rental utilities, leave under either setting",
-    "We assume a rent-free unit's own home carries, besides the codes that mark any unit's current home (WHATPROP 40, for one), either of two more, so its utility-section (UTC) records at WHATPROP 43 (a property neither owned nor rented) and 42 (a rented vacation property) and its repair and maintenance records at CRMPROPI 99 count as its current home; counting 42 departs from that code's CE label and, for utilities, from the CE's titles for the UCCs those records carry (rented vacation); in the 2014Q2-2025Q1 files, 710 of 3,528 rent-free unit-quarters report a utility coded 42, against 816 of owners' and renters' 237,938 (both denominators count unit-quarters with no utility record too); the CE dictionary doesn't say which code a unit that neither owns nor rents gives its own home, and some of its 42 records may be real vacation homes (rent_free_vacation_code_dropped and rent_free_unowned_code_dropped report the alternatives)",
+    "We assume a rent-free unit's own home carries, besides the codes that mark any unit's current home (WHATPROP 40, for one), either of two more, so its utility-section (UTC) records at WHATPROP 43 (a property neither owned nor rented) and 42 (a rented vacation property) and its repair and maintenance records at CRMPROPI 99 count as its current home; counting 42 departs from that code's CE label and, for utilities, from the CE's titles for the UCCs those records carry (rented vacation); in the 2014Q2-2025Q1 files, 710 of 3,528 rent-free unit-quarters report a utility coded 42, against 816 of owners' and renters' 237,938 (both denominators count unit-quarters with no utility record too; item_level.utility_code_42_counts gives these and the other code-42 counts); the CE dictionary doesn't say which code a unit that neither owns nor rents gives its own home, and some of its 42 records may be real vacation homes (rent_free_vacation_code_dropped and rent_free_unowned_code_dropped report the alternatives)",
     "A record whose property code is blank, or whose property number names no owned property, has no property class and keeps its outlay against the property-code rules, though the UCC rules still reach it (renter's insurance is among these records, since the CE dictionary ties a policy's property numbers to POLICYYB 300 and 500 only), and an insurance policy covering several properties takes the class of the most current one it names; both are our assumptions, and unresolved_property_dropped and insurance_least_current report the alternatives",
     "Shelter and utility records from CE sections we read no property code for take no property class; the UCC rules apply to them, and the receipt reports their records and dollars by leaf (shelter_and_utility_records_outside_expn_sections)",
     "The reproduction checks compare sums per unit, so they can't show a UCC our sets miss whose records net to zero in every unit, or one no FMLI summary sums",
@@ -742,8 +745,9 @@ def apparel_rule_check(runs: dict, records: pd.DataFrame, target: int) -> dict:
     ``runs`` maps an apparel rule (``"fmli"`` included) to the prepared
     expenditures of one run that differs in nothing else. Each unit's
     clothing must rise by exactly its records the rule names, summed here
-    from the records themselves; every other component and the sample must
-    hold, and :data:`APPAREL_TEN_UCCS` must add nothing before
+    from the records themselves; every other component, the unit keys,
+    survey weights and tenure labels must hold, and :data:`APPAREL_TEN_UCCS`
+    must add nothing before
     :data:`APPAREL_BREAK`.
 
     Raises:
@@ -771,6 +775,18 @@ def apparel_rule_check(runs: dict, records: pd.DataFrame, target: int) -> dict:
             raise RuntimeError(
                 f"{target}: the {rule} apparel rule changed the sample"
             )
+        for column, label in (
+            ("ce_weight", "survey weights"),
+            ("tenure_type", "tenure labels"),
+        ):
+            if (
+                not base[column]
+                .reset_index(drop=True)
+                .equals(frame[column].reset_index(drop=True))
+            ):
+                raise RuntimeError(
+                    f"{target}: the {rule} apparel rule changed {label}"
+                )
         after = unit_components(frame)
         dollars = unit_sums(records, use, index)
         errors = {
@@ -833,6 +849,116 @@ def grocery_allocation_check(item_checks: dict) -> dict:
         "units": sum(item_checks[q]["units"] for q in quarters),
         "largest_unit_gap_dollars": max(gaps),
         "tolerance_dollars": REPRODUCTION_TOLERANCE,
+    }
+
+
+#: The groups of ``CUTENURE`` codes the code-42 counts report: owners
+#: (1-3) and renters (4), rent-free units (5) and student housing (6).
+CODE_42_GROUPS = {
+    "owners_and_renters": (*OWNER_CODES, 4),
+    "rent_free": (5,),
+    "student_housing": (6,),
+}
+#: What the receipt's ``utility_code_42_counts`` counts.
+CODE_42_NOTE = (
+    "Unweighted counts over the quarters listed, with or without children: "
+    "FMLI unit-quarters by CUTENURE group, whether or not they hold a "
+    "utility record, and MTBI utility records (the UTILITY_LEAVES UCCs, "
+    "telephone aside); a record's code is its utility-section WHATPROP, so "
+    "code 40 ('Rented sample unit') excludes property numbers that name the "
+    "current home"
+)
+
+
+def code_42_counts(fmli: pd.DataFrame, records: pd.DataFrame) -> dict:
+    """One quarter's unweighted counts behind the rent-free code-42
+    assumption, from its FMLI units and its
+    :func:`~spm_calculator.ce_detailed_items.load_detailed_items` records.
+
+    Utility records are the records of :data:`UTILITY_LEAVES`, which
+    leave telephone out. A record's code is its ``whatprop``, the
+    utility section's ``WHATPROP`` code, so code 40 stays apart from a
+    property number that names the unit's current home. Unit-quarters
+    count whether or not they hold a utility record.
+
+    Raises:
+        RuntimeError: If a unit's ``CUTENURE`` falls in no group of
+            :data:`CODE_42_GROUPS`, a ``NEWID`` repeats, a record names a
+            unit not in ``fmli``, or code 42 and the rented-vacation class
+            disagree on a record.
+    """
+    tenure = pd.to_numeric(fmli["CUTENURE"], errors="coerce").to_numpy()
+    groups = {
+        name: np.isin(tenure, codes) for name, codes in CODE_42_GROUPS.items()
+    }
+    if (np.sum(list(groups.values()), axis=0) != 1).any():
+        raise RuntimeError(
+            f"CUTENURE codes outside {CODE_42_GROUPS} in the code-42 counts"
+        )
+    groups = {"all": np.ones(len(fmli), dtype=bool), **groups}
+    units = pd.Index(
+        pd.to_numeric(fmli["NEWID"], errors="raise").to_numpy(dtype=np.int64)
+    )
+    if not units.is_unique:
+        raise RuntimeError("NEWID repeats in the code-42 counts")
+    row = units.get_indexer(records["NEWID"].to_numpy(dtype=np.int64))
+    if (row < 0).any():
+        raise RuntimeError("records name units not in the code-42 counts")
+    code = records["whatprop"].to_numpy()
+    rented_vacation = records["expn_class"].to_numpy() == EXPN_CLASSES.index(
+        "rented_vacation"
+    )
+    if not np.array_equal(code == 42, rented_vacation):
+        raise RuntimeError("code 42 and the rented-vacation class disagree")
+    utility = records["leaf"].isin(UTILITY_LEAVES).to_numpy()
+
+    def units_with(use: np.ndarray) -> np.ndarray:
+        return np.bincount(row[use], minlength=len(units)) > 0
+
+    has_utility = units_with(utility)
+    has = {c: units_with(utility & (code == c)) for c in (40, 42, 43)}
+    coded_42 = utility & (code == 42)
+    rent_free_42 = groups["rent_free"] & has[42]
+    return {
+        "unit_quarters": {g: int(m.sum()) for g, m in groups.items()},
+        "unit_quarters_with_utility_records": {
+            g: int((m & has_utility).sum()) for g, m in groups.items()
+        },
+        "utility_records_coded_42": {
+            g: int((coded_42 & m[row]).sum()) for g, m in groups.items()
+        },
+        "unit_quarters_with_a_utility_record_coded_42": {
+            g: int((m & has[42]).sum()) for g, m in groups.items()
+        },
+        "rent_free_unit_quarters_with_a_utility_record_coded_42": {
+            "no_utility_coded_43_or_40": int(
+                (rent_free_42 & ~has[43] & ~has[40]).sum()
+            ),
+            "a_utility_coded_43": int((rent_free_42 & has[43]).sum()),
+            "a_utility_coded_40": int((rent_free_42 & has[40]).sum()),
+            "utilities_coded_43_and_40": int(
+                (rent_free_42 & has[43] & has[40]).sum()
+            ),
+        },
+    }
+
+
+def code_42_record(counts: dict) -> dict:
+    """:func:`code_42_counts` summed over the quarters ``counts`` keys by
+    (year, quarter), for the receipt's ``utility_code_42_counts``."""
+    quarters = sorted(counts)
+
+    def total(parts: list):
+        if isinstance(parts[0], dict):
+            return {key: total([p[key] for p in parts]) for key in parts[0]}
+        return sum(parts)
+
+    return {
+        "note": CODE_42_NOTE,
+        "quarters": [f"{y}Q{q}" for y, q in quarters],
+        "cutenure_groups": {g: list(c) for g, c in CODE_42_GROUPS.items()},
+        "utility_leaves": list(UTILITY_LEAVES),
+        **total([counts[q] for q in quarters]),
     }
 
 
@@ -1473,6 +1599,7 @@ def main() -> None:
     # The item-level runs' inputs, kept apart from ``raw``, which the
     # imputation reads.
     item_records, item_checks, item_inputs, role_checks = {}, {}, {}, {}
+    code_42 = {}
     for quarter in quarters:
         frame = load_ce_quarter(
             *quarter, cache_dir=args.ce_cache, allow_download=False
@@ -1493,6 +1620,7 @@ def main() -> None:
         item_records[quarter], item_checks[quarter] = load_detailed_items(
             frame
         )
+        code_42[quarter] = code_42_counts(frame, item_records[quarter])
         roles, role_checks[quarter] = load_member_roles(frame)
         item_inputs[quarter] = pd.concat(
             [
@@ -1914,6 +2042,7 @@ def main() -> None:
             "sample_policy": MAIN_SAMPLE.to_dict(),
             "definition_check": item_checks_by_year,
             "grocery_allocation_check": grocery_check,
+            "utility_code_42_counts": code_42_record(code_42),
             "leave_one_out": leave_one_out,
             "leave_one_out_ranking": ranking,
             "definition_run_apparel": {

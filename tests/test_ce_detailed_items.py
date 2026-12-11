@@ -538,6 +538,38 @@ def test_reproduction_cannot_show_a_missed_ucc_that_nets_to_zero(tmp_path):
     assert check["largest_unit_gap_dollars"]["SHELT"] == 0.0
 
 
+@pytest.mark.parametrize("column", ["PROPTXCQ", "UTILOWNP"])
+def test_reproduction_rejects_nonnumeric_summary_text(tmp_path, column):
+    """Unit 3 holds no property tax and no owned vacation utilities, so
+    text in those summaries, read as zero, would pass the check."""
+    fmli = hand_fmli()
+    fmli[column] = fmli[column].astype(object)
+    fmli.loc[2, column] = "bad summary"
+    with pytest.raises(
+        ValueError, match=rf"{column} must contain numeric values or blanks"
+    ):
+        load_detailed_items(hand_bundle(tmp_path, fmli=fmli))
+
+
+@pytest.mark.parametrize("blank", [np.nan, "", " "])
+def test_reproduction_reads_a_blank_summary_as_zero(tmp_path, blank):
+    fmli = hand_fmli().astype({"PROPTXPQ": object, "PROPTXCQ": object})
+    fmli.loc[2, ["PROPTXPQ", "PROPTXCQ"]] = blank
+    _, check = load_detailed_items(hand_bundle(tmp_path, fmli=fmli))
+    assert check["largest_unit_gap_dollars"]["PROPTX"] == 0.0
+
+
+def test_reproduction_rejects_a_nan_gap(tmp_path):
+    """Halves of inf and -inf sum to NaN, which passes any comparison with
+    the tolerance."""
+    fmli = hand_fmli()
+    fmli.loc[2, ["PROPTXPQ", "PROPTXCQ"]] = [np.inf, -np.inf]
+    with pytest.raises(
+        ValueError, match="PROPTX reproduction has a nonfinite gap"
+    ):
+        load_detailed_items(hand_bundle(tmp_path, fmli=fmli))
+
+
 #: One record each from the sections the hand bundle leaves empty, linked
 #: to its EXPN row: mortgage principal and interest, a repair, insurance.
 SECTION_RECORDS = {
@@ -556,11 +588,19 @@ SECTION_ROWS = {
 }
 
 
-def section_bundle(tmp_path, rows=SECTION_ROWS):
-    """The hand bundle plus :data:`SECTION_RECORDS` on unit 1."""
+def section_expn(rows=SECTION_ROWS) -> dict[str, pd.DataFrame]:
+    """The hand bundle's EXPN tables with ``rows`` in the sections it
+    leaves empty."""
     expn = expn_tables()
     for stem, values in rows.items():
         expn[stem] = pd.DataFrame(values, columns=expn[stem].columns)
+    return expn
+
+
+def section_bundle(tmp_path, rows=SECTION_ROWS, expn=None):
+    """The hand bundle plus :data:`SECTION_RECORDS` on unit 1, with
+    :func:`section_expn` tables unless ``expn`` gives others."""
+    expn = section_expn(rows) if expn is None else expn
     leaves = {newid: dict(values) for newid, values in LEAVES.items()}
     leaves[1]["MRTINT"] += 11.0
     leaves[1]["MRPINS"] = 12.0 + 13.0 + 14.0 + 16.0
@@ -666,9 +706,99 @@ def test_a_malformed_code_stops_the_loader(tmp_path, stem, column):
         load_detailed_items(hand_bundle(tmp_path, expn=tables))
 
 
+@pytest.mark.parametrize("token", ["NA", "NaN", "NULL"])
+@pytest.mark.parametrize(
+    "stem, column", [("opb", "PROP_NOB"), ("utc", "WHATPROP")]
+)
+def test_expn_rejects_pandas_na_tokens(tmp_path, token, stem, column):
+    expn = expn_tables()
+    expn[stem] = expn[stem].astype({column: object})
+    expn[stem].loc[0, column] = token
+    with pytest.raises(ValueError, match=rf"{column}.*{token}.*dictionary"):
+        load_detailed_items(hand_bundle(tmp_path, expn=expn))
+
+
+#: Each EXPN property-number field, with the UCC of the record on unit 1
+#: that row 0 of its table classes through OPB property 1, the current home.
+PROPERTY_NUMBER_FIELDS = [
+    ("opb", "PROP_NOB", 260112),
+    ("utc", "WHATPROP", 260112),
+    ("crb", "CRMPROPI", 230112),
+    ("inb", "INSPRPY1", 220121),
+]
+
+
+@pytest.mark.parametrize("bad", [1.5, 0.0, -1.0, np.inf, -np.inf])
+@pytest.mark.parametrize("stem, column, ucc", PROPERTY_NUMBER_FIELDS)
+def test_expn_property_numbers_must_be_whole(tmp_path, stem, column, ucc, bad):
+    """A fractional, nonpositive or nonfinite property number stops the
+    loader; ``inf`` fails only the finite test."""
+    expn = section_expn()
+    expn[stem] = expn[stem].astype({column: float})
+    expn[stem].loc[0, column] = bad
+    with pytest.raises(
+        ValueError,
+        match=rf"{column}: property numbers must be whole numbers from 1 up",
+    ):
+        load_detailed_items(section_bundle(tmp_path, expn=expn))
+
+
+@pytest.mark.parametrize("stem, column, ucc", PROPERTY_NUMBER_FIELDS)
+def test_a_whole_float_property_number_loads_the_same(
+    tmp_path, stem, column, ucc
+):
+    """Property number 1.0 links as 1 does. The edited row joins a record
+    in every field, so a number read as no property would show."""
+    expn = section_expn()
+    original, _ = load_detailed_items(section_bundle(tmp_path, expn=expn))
+    record = (original["NEWID"] == 1) & (original["UCC"] == ucc)
+    assert original.loc[record, "expn_class"].tolist() == [CLASS["current"]]
+    expn[stem] = expn[stem].astype({column: float})
+    expn[stem].loc[0, column] = 1.0
+    records, _ = load_detailed_items(section_bundle(tmp_path, expn=expn))
+    pd.testing.assert_frame_equal(records, original)
+
+
+def test_the_loader_keeps_the_utility_code(tmp_path):
+    """``whatprop`` holds a utility record's WHATPROP code, so code 40
+    stays apart from a property number that names the current home."""
+    records, _ = load_detailed_items(hand_bundle(tmp_path))
+    assert records["whatprop"].dtype == np.int8
+    utility = records.loc[records["leaf"].isin(items.UTILITY_LEAVES)]
+    codes = {
+        (int(newid), int(ucc)): (EXPN_CLASSES[cls], int(code))
+        for newid, ucc, cls, code in utility[
+            ["NEWID", "UCC", "expn_class", "whatprop"]
+        ].itertuples(index=False)
+    }
+    assert codes == {
+        (1, 260112): ("current", 0),  # property 1, the current home
+        (1, 260113): ("vacation", 0),  # property 3, a vacation home
+        (2, 260111): ("current", 40),
+        (2, 260112): ("not_owned_or_rented", 43),
+        (2, 260114): ("rented_vacation", 42),
+        (3, 260111): ("not_owned_or_rented", 43),
+        (3, 260114): ("rented_vacation", 42),
+    }
+    others = records.loc[~records["leaf"].isin(items.UTILITY_LEAVES)]
+    assert (others["whatprop"] == 0).all()
+
+
+def test_utility_keys_must_agree_on_their_code(tmp_path):
+    """Two UTC rows under one key, coded 40 and numbered for the current
+    home, share a class but not a code, so the loader stops."""
+    expn = expn_tables()
+    expn["utc"] = pd.concat(
+        [expn["utc"], expn["utc"].iloc[[0]].assign(WHATPROP=40)],
+        ignore_index=True,
+    )
+    with pytest.raises(ValueError, match="different classes or codes"):
+        load_detailed_items(hand_bundle(tmp_path, expn=expn))
+
+
 def test_a_blank_code_reads_as_no_property(tmp_path):
     expn = expn_tables()
-    for blank in (".", " "):
+    for blank in ("", ".", " "):
         table = expn["utc"].astype(object)
         table.loc[0, "WHATPROP"] = blank
         records, _ = load_detailed_items(
@@ -1357,6 +1487,37 @@ def test_apparel_loader_needs_the_summary():
         )
 
 
+@pytest.mark.parametrize("column", ["APPARCQ", "OTHAPLPQ"])
+def test_apparel_loader_rejects_nonnumeric_summary_text(column):
+    fmli = apparel_fmli(115.0, 60.0, 0.0, other=(15.0, 0.0, 0.0))
+    fmli[column] = fmli[column].astype(object)
+    fmli.loc[2, column] = "bad summary"
+    with pytest.raises(ValueError, match=rf"fmli: {column}.*numeric"):
+        items._apparel_records(
+            apparel_mtbi(EARLY), NEWIDS, fmli, "fmli", 2021, 1
+        )
+
+
+def test_apparel_loader_rejects_a_nan_gap():
+    fmli = apparel_fmli(200.0, 50.0, 0.0)
+    fmli.loc[2, ["APPARPQ", "APPARCQ"]] = [np.inf, -np.inf]
+    with pytest.raises(ValueError, match="fmli:.*APPAR.*nonfinite gap"):
+        items._apparel_records(
+            apparel_mtbi(LATE), NEWIDS, fmli, "fmli", 2021, 2
+        )
+
+
+@pytest.mark.parametrize("blank", [np.nan, "", " "])
+def test_apparel_loader_reads_missing_summary_cells_as_zero(blank):
+    fmli = apparel_fmli(200.0, 50.0, 0.0)
+    fmli = fmli.astype({"APPARPQ": object, "APPARCQ": object})
+    fmli.loc[2, ["APPARPQ", "APPARCQ"]] = blank
+    _, check = items._apparel_records(
+        apparel_mtbi(LATE), NEWIDS, fmli, "fmli", 2021, 2
+    )
+    assert check["largest_unit_gap_dollars"] == 0.0
+
+
 def test_before_the_break_the_ten_reproduce_other_apparel():
     """The ten are FMLI's OTHAPL on their own: a unit whose APPAR holds but
     whose OTHAPL misses them, or a file without OTHAPL, stops the loader."""
@@ -1488,7 +1649,10 @@ def apparel_gate_runs(monkeypatch, seed: int):
 
     frame, records, _ = apparel_synthetic(seed)
     frame = frame.assign(
-        inflation_factor=1.25, equiv_scale=compare.REFERENCE_RAW_SCALE
+        inflation_factor=1.25,
+        equiv_scale=compare.REFERENCE_RAW_SCALE,
+        ce_weight=np.arange(1.0, len(frame) + 1),
+        tenure_type="renter",
     )
     runs = {
         rule: add_apparel(frame, records, rule) for rule in items.APPAREL_RULES
@@ -1517,6 +1681,22 @@ def test_the_apparel_gate_passes_what_the_rules_add(monkeypatch):
     assert out["groupings"]["units_with_added_clothing"] > 0
     for record in out.values():
         assert max(record["largest_unit_error_dollars"].values()) <= 1e-6
+
+
+@pytest.mark.parametrize(
+    "column, value, message",
+    [
+        ("ce_weight", 0.0, "changed survey weights"),
+        ("tenure_type", "owner_with_mortgage", "changed tenure labels"),
+    ],
+)
+def test_the_apparel_gate_rejects_changed_weights_or_tenure(
+    monkeypatch, column, value, message
+):
+    compare, runs, records = apparel_gate_runs(monkeypatch, 4)
+    runs["groupings"].loc[3, column] = value
+    with pytest.raises(RuntimeError, match=message):
+        compare.apparel_rule_check(runs, records, 2024)
 
 
 def test_the_apparel_gate_holds_on_a_window_before_the_break(monkeypatch):
@@ -1763,6 +1943,195 @@ def test_the_grocery_gate_needs_all_four_quarters():
                 },
             }
         )
+
+
+def code_42_records(rows) -> pd.DataFrame:
+    """Records for the code-42 counts, each (NEWID, leaf, class, code)."""
+    return pd.DataFrame(
+        {
+            "NEWID": [row[0] for row in rows],
+            "leaf": pd.Categorical(
+                [row[1] for row in rows], categories=items.LEAVES
+            ),
+            "expn_class": np.array([CLASS[row[2]] for row in rows], np.int8),
+            "whatprop": np.array([row[3] for row in rows], np.int8),
+        }
+    )
+
+
+#: Owners and renters 1-2, rent-free units 3-6, 8 and 9, student housing 7.
+CODE_42_UNITS = pd.DataFrame(
+    {"NEWID": range(1, 10), "CUTENURE": [1, 4, 5, 5, 5, 5, 6, 5, 5]}
+)
+#: Utility-section records of a shelter UCC (RNTXRP) carry WHATPROP codes
+#: too, as 20 records coded 42 do in the 2014Q2-2025Q1 files; they aren't
+#: utility records, so no count below includes them.
+CODE_42_RECORDS = [
+    (1, "ELCTRC", "rented_vacation", 42),
+    (1, "NTLGAS", "rented_vacation", 42),
+    (1, "MRPINS", "current", 0),
+    (2, "ELCTRC", "current", 40),
+    (3, "ELCTRC", "rented_vacation", 42),  # 42 alone among utilities
+    (3, "NTLGAS", "rented_vacation", 42),
+    (3, "RNTXRP", "not_owned_or_rented", 43),
+    (3, "RNTXRP", "current", 40),
+    (4, "ELCTRC", "rented_vacation", 42),  # 42 beside 43
+    (4, "ELCTRC", "not_owned_or_rented", 43),
+    (5, "WATRPS", "rented_vacation", 42),  # 42 beside 40
+    (5, "ELCTRC", "current", 40),
+    (6, "ELCTRC", "not_owned_or_rented", 43),  # 43 alone among utilities
+    (6, "RNTXRP", "rented_vacation", 42),
+    (8, "MRPINS", "current", 0),  # no utility record
+    # 42 beside a property number for the current home, which isn't code
+    # 40, and a repair coded for a property neither owned nor rented
+    # (CRMPROPI 99), which isn't a utility.
+    (9, "ELCTRC", "rented_vacation", 42),
+    (9, "ELCTRC", "current", 0),
+    (9, "MRPINS", "not_owned_or_rented", 0),
+]
+
+
+def test_the_code_42_counts():
+    from scripts.compare_ce_inkind_bls_shares import (
+        code_42_counts,
+        code_42_record,
+    )
+
+    counts = code_42_counts(CODE_42_UNITS, code_42_records(CODE_42_RECORDS))
+
+    def groups(all_, owners_and_renters, rent_free, student_housing):
+        return {
+            "all": all_,
+            "owners_and_renters": owners_and_renters,
+            "rent_free": rent_free,
+            "student_housing": student_housing,
+        }
+
+    expected = {
+        "unit_quarters": groups(9, 2, 6, 1),
+        "unit_quarters_with_utility_records": groups(7, 2, 5, 0),
+        "utility_records_coded_42": groups(7, 2, 5, 0),
+        "unit_quarters_with_a_utility_record_coded_42": groups(5, 1, 4, 0),
+        "rent_free_unit_quarters_with_a_utility_record_coded_42": {
+            "no_utility_coded_43_or_40": 2,
+            "a_utility_coded_43": 1,
+            "a_utility_coded_40": 1,
+            "utilities_coded_43_and_40": 0,
+        },
+    }
+    assert counts == expected
+    record = code_42_record({(2019, 3): counts, (2019, 2): counts})
+    assert record["quarters"] == ["2019Q2", "2019Q3"]
+    assert record["unit_quarters"] == groups(18, 4, 12, 2)
+    split = record["rent_free_unit_quarters_with_a_utility_record_coded_42"]
+    assert split["no_utility_coded_43_or_40"] == 4
+    assert record["cutenure_groups"]["owners_and_renters"] == [1, 2, 3, 4]
+
+
+def test_the_code_42_counts_stop_on_what_they_cannot_place():
+    from scripts.compare_ce_inkind_bls_shares import code_42_counts
+
+    records = code_42_records(CODE_42_RECORDS)
+    # Code 42 on a record the loader didn't class a rented vacation home.
+    mismatched = code_42_records([(2, "ELCTRC", "current", 42)])
+    with pytest.raises(RuntimeError, match="disagree"):
+        code_42_counts(CODE_42_UNITS, mismatched)
+    with pytest.raises(RuntimeError, match="CUTENURE"):
+        code_42_counts(CODE_42_UNITS.assign(CUTENURE=7), records)
+    with pytest.raises(RuntimeError, match="not in"):
+        code_42_counts(CODE_42_UNITS.iloc[1:], records)
+    with pytest.raises(RuntimeError, match="NEWID repeats"):
+        code_42_counts(
+            pd.concat([CODE_42_UNITS, CODE_42_UNITS.iloc[[0]]]), records
+        )
+
+
+def test_the_code_42_counts_read_the_loaders_codes(tmp_path):
+    """On the hand bundle the renter's and the rent-free unit's codes 42
+    sit beside 43. The owner holds no code 42, so no count here reads its
+    codes; test_the_loader_keeps_the_utility_code pins them."""
+    from scripts.compare_ce_inkind_bls_shares import code_42_counts
+
+    fmli = hand_bundle(tmp_path)
+    records, _ = load_detailed_items(fmli)
+    counts = code_42_counts(fmli, records)
+    assert counts["utility_records_coded_42"] == {
+        "all": 2,
+        "owners_and_renters": 1,
+        "rent_free": 1,
+        "student_housing": 0,
+    }
+    split = counts["rent_free_unit_quarters_with_a_utility_record_coded_42"]
+    assert split == {
+        "no_utility_coded_43_or_40": 0,
+        "a_utility_coded_43": 1,
+        "a_utility_coded_40": 0,
+        "utilities_coded_43_and_40": 0,
+    }
+
+
+def test_docs_code_42_counts_come_from_the_receipt():
+    """The docs and the receipt's limitation cite the code-42 counts the
+    receipt holds, so the committed JSON shows each one."""
+    receipt = json.loads(COMPONENTS_RECEIPT.read_text())
+    counts = receipt["item_level"]["utility_code_42_counts"]
+    assert counts["quarters"][0] == "2014Q2"
+    assert counts["quarters"][-1] == "2025Q1"
+    assert len(counts["quarters"]) == 44
+    units = counts["unit_quarters"]
+    users = counts["unit_quarters_with_utility_records"]
+    coded = counts["utility_records_coded_42"]
+    with_42 = counts["unit_quarters_with_a_utility_record_coded_42"]
+    split = counts["rent_free_unit_quarters_with_a_utility_record_coded_42"]
+    # The docs' three groups of the 710 don't overlap.
+    assert split["utilities_coded_43_and_40"] == 0
+    assert (
+        split["no_utility_coded_43_or_40"]
+        + split["a_utility_coded_43"]
+        + split["a_utility_coded_40"]
+        == with_42["rent_free"]
+    )
+    per_1000 = {
+        group: round(1000 * with_42[group] / units[group])
+        for group in ("rent_free", "owners_and_renters")
+    }
+    page = (ROOT / "docs/ce-inkind-imputation.md").read_text()
+    start = page.index("FMLI holds ")
+    paragraph = " ".join(page[start : page.index("\n\n", start)].split())
+    for text in (
+        f"FMLI holds {units['all']:,} unit-quarters",
+        f"{units['owners_and_renters']:,} owners and renters, "
+        f"{units['rent_free']:,} rent-free units and "
+        f"{units['student_housing']:,} in student housing",
+        f"exist for {users['rent_free']:,} of the rent-free ones",
+        f"Of the {coded['all']:,} utility records coded 42, rent-free units "
+        f"hold {coded['rent_free']:,}",
+        f"appears in {with_42['rent_free']:,} of the "
+        f"{units['rent_free']:,} rent-free unit-quarters "
+        f"({per_1000['rent_free']} in 1,000)",
+        f"against {with_42['owners_and_renters']:,} of the "
+        f"{units['owners_and_renters']:,} owners' and renters' "
+        f"({per_1000['owners_and_renters']} in 1,000)",
+        f"Of the {with_42['rent_free']:,}, "
+        f"{split['no_utility_coded_43_or_40']:,} report no utility coded 43 "
+        "or 40",
+        f"{split['a_utility_coded_43']:,} report one coded 43 and "
+        f"{split['a_utility_coded_40']:,} report one coded 40",
+        "(`item_level.utility_code_42_counts`)",
+    ):
+        assert text in paragraph, text
+    limitation = next(
+        text
+        for text in receipt["limitations"]
+        if "item_level.utility_code_42_counts" in text
+    )
+    for text in (
+        f"{with_42['rent_free']:,} of {units['rent_free']:,} rent-free "
+        "unit-quarters report a utility coded 42",
+        f"against {with_42['owners_and_renters']:,} of owners' and renters' "
+        f"{units['owners_and_renters']:,}",
+    ):
+        assert text in limitation, text
 
 
 # --- Committed receipts ---------------------------------------------------
