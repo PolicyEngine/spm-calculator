@@ -505,6 +505,70 @@ def test_a_replicate_baseline_without_a_threshold_stops_the_build(
     assert not (tmp_path / "grid.json").exists()
 
 
+def test_the_grid_must_list_the_baseline_first(tmp_path):
+    with pytest.raises(RuntimeError) as error:
+        build(
+            tmp_path,
+            [Cell(years="3"), BASELINE],
+            argv=["--skip-standard-errors"],
+        )
+    assert str(error.value) == "The grid must list the baseline first"
+    assert not (tmp_path / "grid.json").exists()
+
+
+def test_a_full_sample_baseline_without_a_threshold_stops_the_build(
+    tmp_path, monkeypatch
+):
+    def estimate_without_renters(frame, **kwargs):
+        return estimate(frame.loc[frame["tenure_type"] != "renter"], **kwargs)
+
+    def remove_renters_after_archiving(_record):
+        monkeypatch.setattr(builder, "estimate", estimate_without_renters)
+
+    with pytest.raises(RuntimeError) as error:
+        build(
+            tmp_path,
+            [BASELINE],
+            argv=["--skip-standard-errors"],
+            archived_edit=remove_renters_after_archiving,
+        )
+    assert str(error.value) == f"{TARGET}: baseline lacks a threshold"
+    assert not (tmp_path / "grid.json").exists()
+
+
+def test_a_missing_threshold_for_a_value_that_is_not_thin_stops_the_build(
+    tmp_path, monkeypatch
+):
+    cell = Cell(band="40_60")
+
+    def ratios_without_renter(cell_estimate, baseline_estimate):
+        values = ratios(cell_estimate, baseline_estimate)
+        if cell_estimate.thresholds != baseline_estimate.thresholds:
+            values["renter"] = None
+        return values
+
+    monkeypatch.setattr(builder, "ratios", ratios_without_renter)
+    with pytest.raises(RuntimeError) as error:
+        build(tmp_path, [BASELINE, cell], argv=["--skip-standard-errors"])
+    assert str(error.value) == (
+        f"{TARGET} {cell.key}: ['renter'] have no threshold but are not suppressed"
+    )
+    assert not (tmp_path / "grid.json").exists()
+
+
+def test_a_baseline_ratio_other_than_exactly_one_stops_the_build(
+    tmp_path, monkeypatch
+):
+    def ratios_with_offset(*args):
+        return {**ratios(*args), "renter": math.nextafter(1.0, math.inf)}
+
+    monkeypatch.setattr(builder, "ratios", ratios_with_offset)
+    with pytest.raises(RuntimeError) as error:
+        build(tmp_path, [BASELINE], argv=["--skip-standard-errors"])
+    assert str(error.value) == f"{TARGET}: baseline ratio is not exactly 1"
+    assert not (tmp_path / "grid.json").exists()
+
+
 def nudge_renter(record):
     record["thresholds"]["renter"] += 0.01
 
@@ -652,6 +716,35 @@ def test_a_hashed_module_loaded_from_elsewhere_stops_the_receipt(
         match=re.escape(f"{moved} (hashed, not loaded from this repository)"),
     ):
         builder.main()
+    assert receipt.read_text() == "{}"
+
+
+def test_a_module_loaded_during_the_run_stops_the_receipt(
+    receipt, tmp_path, monkeypatch
+):
+    # Treat the synthetic inputs as committed so the build can reach both
+    # module checks without using the real inputs or writing the real receipt.
+    head, hashes, _ = builder.STARTUP_CODE_STATE
+    code_state = (head, hashes, [])
+    monkeypatch.setattr(builder, "STARTUP_CODE_STATE", code_state)
+    monkeypatch.setattr(builder, "code_state", lambda: code_state)
+    monkeypatch.setattr(builder, "ROOT", tmp_path.resolve())
+    monkeypatch.setattr(
+        builder, "head_blob", lambda head, path: (tmp_path / path).read_bytes()
+    )
+    hashed = set(builder.CODE_PATHS)
+    late = "spm_calculator/late_import.py"
+    loaded = iter([hashed, hashed | {late}])
+    monkeypatch.setattr(
+        builder, "loaded_repository_modules", lambda: next(loaded)
+    )
+
+    with pytest.raises(RuntimeError) as error:
+        build(tmp_path, [BASELINE], output=receipt)
+    assert str(error.value) == (
+        "The committed receipt needs the builder to load exactly its hashed "
+        f"code: {late} (loaded, not hashed)"
+    )
     assert receipt.read_text() == "{}"
 
 
@@ -884,6 +977,30 @@ def test_a_bundle_link_changed_during_the_run_stops_it(tmp_path, monkeypatch):
         build(
             tmp_path, [BASELINE], argv=["--skip-standard-errors"], linked=True
         )
+    assert not (tmp_path / "grid.json").exists()
+
+
+def test_a_bundle_link_changed_after_loading_stops_the_build(
+    tmp_path, monkeypatch
+):
+    link = tmp_path / BUNDLE
+    other = tmp_path / "store" / "other.zip"
+    code_state = builder.code_state
+
+    def retarget_after_loading():
+        # The final code check runs after every quarter has been loaded.
+        # Keep both files byte-identical so only the link check can fail.
+        other.write_bytes(link.read_bytes())
+        link.unlink()
+        link.symlink_to(other)
+        return code_state()
+
+    monkeypatch.setattr(builder, "code_state", retarget_after_loading)
+    with pytest.raises(RuntimeError) as error:
+        build(
+            tmp_path, [BASELINE], argv=["--skip-standard-errors"], linked=True
+        )
+    assert str(error.value) == f"CE bundle {BUNDLE} changed during the run"
     assert not (tmp_path / "grid.json").exists()
 
 
