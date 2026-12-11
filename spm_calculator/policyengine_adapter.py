@@ -130,6 +130,8 @@ class PolicyEngineSPMProvider:
             raise ValueError("Only a fixed metro selection takes geography_id")
         if not isinstance(self.county_vintage, str) or not self.county_vintage:
             raise ValueError("county_vintage must be explicit")
+        # Let systems holding this provider pickle and deep-copy it.
+        from . import forecast_copy  # noqa: F401
 
     def snapshot(self, *, copy_receipts=False):
         """Create private state; clones with retained holders keep their receipts."""
