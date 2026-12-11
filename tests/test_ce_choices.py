@@ -26,6 +26,7 @@ Invariants (``spm_calculator.ce_choices`` and
    builder's cells and standard errors against a fresh computation.
 """
 
+import ast
 import hashlib
 import json
 import math
@@ -583,7 +584,23 @@ def grid():
     return json.loads(GRID.read_text())
 
 
+def builder_code_paths():
+    """The modules the builder hashes, read from its source."""
+    tree = ast.parse((ROOT / "scripts/build_ce_choice_ratios.py").read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            getattr(target, "id", None) == "CODE_PATHS"
+            for target in node.targets
+        ):
+            return set(ast.literal_eval(node.value))
+    raise AssertionError("the builder names no CODE_PATHS")
+
+
 def test_grid_comes_from_this_code(grid):
+    # These compare the hashes the receipt lists with this checkout's
+    # files. They cannot recompute the ratios, which need the CE files.
+    assert len(grid["git_head"]) == 40
+    assert set(grid["code_sha256"]) == builder_code_paths()
     for path, digest in grid["code_sha256"].items():
         actual = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
         assert actual == digest, f"{path} changed; rebuild the grid"
@@ -595,6 +612,24 @@ def test_grid_comes_from_this_code(grid):
         path = ROOT / grid[section]["path"]
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
         assert actual == grid[section]["sha256"], f"{path} changed; rebuild"
+
+
+def test_grid_reads_the_archived_replications_ce_files(grid):
+    """A cache with other bytes could move ratios but not the baseline."""
+    archived = json.loads(ARCHIVED.read_text())
+    bundles, quarters = grid["source_bundles"], grid["source_quarters"]
+    assert set(bundles) == set(archived["source_bundles"])
+    for name, record in bundles.items():
+        expected = archived["source_bundles"][name]
+        assert record["sha256"] == expected["sha256"], name
+        assert record["size_bytes"] == expected["size_bytes"], name
+    assert set(quarters) == set(archived["source_quarters"])
+    for quarter, record in quarters.items():
+        expected = archived["source_quarters"][quarter]
+        assert record["bundle"] == expected["bundle"], quarter
+        assert record["member"] == expected["member"], quarter
+        assert record["rows"] == expected["raw_rows"], quarter
+        assert record["sha256"] == expected["sha256"], quarter
 
 
 def test_grid_describes_the_module_choices(grid):

@@ -147,6 +147,11 @@ in `~/.cache/spm-calculator/ce-pumd`:
 PYTHONPYCACHEPREFIX="$(mktemp -d)" python -B scripts/build_ce_choice_ratios.py
 ```
 
+Then build again the same way from a second, fresh checkout of that
+commit, and commit the receipt only if the two agree in every field except
+`generated_on` and `runtime_seconds`. For the committed receipt, that
+second build matched in every field except `runtime_seconds`.
+
 The receipt records the commit, the SHA-256 of every repository module the
 builder loads and of each input file it reads (the CPI series, the
 archived receipt and the published threshold series, hashed from the bytes
@@ -160,18 +165,23 @@ file and renames it into place. `--skip-standard-errors` drops the
 replicate runs, which take most of the time; its grid is a diagnostic, so
 the builder refuses to write it to the receipt's path.
 
-The committed-grid tests in `tests/test_ce_choices.py` check the receipt
-itself: its code and input hashes against the commit, every combination
-listed, the baseline exactly 1, a positive standard error for every value
-that ships, and a named reason for every null. A diagnostic grid, or one
-from other code, fails them.
+The committed-grid tests in `tests/test_ce_choices.py` check the receipt's
+records and structure. The receipt must list every module the builder
+hashes, with the hashes of this checkout's files. Its CE bundles and
+quarters must have the hashes, members and row counts the archived
+replication receipt records. Every combination must be listed, with the
+baseline exactly 1. Every shipped value needs a finite standard error,
+positive for any ratio other than the baseline's that differs from 1. Every
+null needs a named reason. A diagnostic grid fails these tests. They do
+not recompute the ratios, which would need the CE files, so they cannot show
+that the listed code produced the receipt's values; the matching second
+build does that.
 
-These checks catch honest mistakes: uncommitted edits, stale inputs, the
-wrong checkout or path, a diagnostic run aimed at the receipt. They do not
+These checks catch honest mistakes: uncommitted edits, stale inputs, a
+cache whose files differ from the ones the replication read, the wrong
+checkout or path, and a diagnostic run aimed at the receipt. They do not
 defend against a process that changes files, links or bytecode while the
-build runs, or against links and aliases made at the receipt's path. The
-build procedure above keeps stale bytecode out, and the committed-grid
-tests catch a diagnostic grid that lands at the receipt's path.
+build runs, or against links and aliases made at the receipt's path.
 
 `tests/test_build_ce_choice_ratios.py` runs the builder on synthetic
 quarters and checks how it assembles the grid: every cell's availability,
