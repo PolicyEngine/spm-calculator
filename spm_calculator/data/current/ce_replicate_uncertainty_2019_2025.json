@@ -61,16 +61,16 @@
   },
   "classification": "current_retrospective_research",
   "code_sha256": {
-    "scripts/compare_ce_inkind_bls_shares.py": "244957ee12f45b3dd28d9f0885c11e88be392c5a9a090d7370c6d8ac17d1a22b",
+    "scripts/compare_ce_inkind_bls_shares.py": "7503345845fafe0eece49fae208af40b81ecd4f28c850444c54abb431fb14603",
     "scripts/estimate_ce_replicate_uncertainty.py": "295609d7b1490893e10c4c8e66c5fb15bc653f9d5ff73e0a033a7cfcb63400ab",
     "scripts/replicate_ce_inkind.py": "a8b3e16d767f1d688d361979dda206b43be0bdda721925ae0738792bef93d8ed",
-    "spm_calculator/ce_bls_shares.py": "55066615aac62a0f8b85ad819ed458969a63b79c5698c209a9c2d45f2640586e",
+    "spm_calculator/ce_bls_shares.py": "39727bf2cdd4b9f7690db5901a06c455aa6dbb98abfbd1ec0c8940e25fecc535",
     "spm_calculator/ce_decomposition.py": "39be6fc2ceef0764cbf1133a1f4ea39c67a4de6a4e781357f717a7a82d0e00c0",
-    "spm_calculator/ce_detailed_items.py": "13749cc582aeb011e2c9b0ec82cce6142d3f6d7e5ee5bdfe65ccba1888cadfde",
+    "spm_calculator/ce_detailed_items.py": "9b03f40f5232541dbb248a157d4f94071a478a7dc12d856271727a16b5fef2f9",
     "spm_calculator/ce_inkind.py": "1240e2707e666a42b2b46932cd23b259f1be43c03588c4c57dbd16e87553a729",
     "spm_calculator/ce_inkind_stage.py": "68e881d04cfc8c35f5ca11fd7b6b60d88abfb0bc26921ad93f7ba8a390a8fd8c",
     "spm_calculator/ce_internet.py": "c0a1a928b708a418cacef585f07c53a5da84b551d6540733251d9c5ca0fc0f73",
-    "spm_calculator/ce_item_sample.py": "2e3fda0bda0c43606a7d6be49474e5d011e126f311a3c0ee8e3552d8b9a7bc46",
+    "spm_calculator/ce_item_sample.py": "afeca36564bfe1afc9d23b92000de1fb6c26516c08eef46ffb93ca67fa950358",
     "spm_calculator/ce_replicates.py": "2492ec2fccc8e2fef16904e1bf4721df9f253868709e7de7c2bf40b37d7f89d2",
     "spm_calculator/ce_threshold.py": "4efbe2b03f6b1f4eb2911ab0f79f5151bd655cc1e5addf42f5c4540ace1f852f",
     "spm_calculator/cps_asec.py": "ac4a1ae3b28d34fa3dfbbe5879c88d0274a0e6e46423694bb48808d4f7cf2cc8",
@@ -80,8 +80,8 @@
   },
   "complete": true,
   "generated_by": "scripts/estimate_ce_replicate_uncertainty.py",
-  "generated_on": "2026-12-03",
-  "git_head": "277b5b5796d16b2b498b2b526c65e18e00a7da31",
+  "generated_on": "2026-12-12",
+  "git_head": "8d27eec8793bef4968b4d572bb7404e5623f5494",
   "inputs": {
     "ce_bundles": {
       "intrvw14.zip": {
@@ -131,7 +131,7 @@
     },
     "components_receipt": {
       "path": "spm_calculator/data/current/ce_inkind_bls_components_2019_2025.json",
-      "sha256": "510f76c80df629370a0465e77b8a8aa368510da8bc95c52d2eceaea7fca04bf8"
+      "sha256": "e9bd3d30a93612c098dfea926dbf4f0a844378b940c780e2a7f4b072b2e9ec08"
     },
     "cpi": {
       "path": "spm_calculator/data/bls/cpi_annual.json",
@@ -17145,7 +17145,7 @@
     "python": "3.14.7",
     "scipy": "1.18.1"
   },
-  "runtime_seconds": 513,
+  "runtime_seconds": 522,
   "schema_version": 5,
   "targets": [2019, 2020, 2021, 2022, 2023, 2024, 2025]
 }
