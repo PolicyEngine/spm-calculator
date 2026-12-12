@@ -186,6 +186,16 @@ def restart_without_bytecode() -> str | None:
 
 
 RESTART_CACHE = restart_without_bytecode() if __name__ == "__main__" else None
+# Read before any module loads, numpy and pandas included, so the hashes
+# describe the code that runs, and so a run that might read cached bytecode
+# in place of that code cannot write the receipt.
+STARTUP_READS_NO_BYTECODE = reads_no_bytecode()
+if RESTART_CACHE is not None:
+    # Checked and empty: -B keeps Python from writing there, and a missing
+    # cache holds no bytecode either, so removing it before the imports
+    # leaves nothing behind even if a signal ends the run during them.
+    remove_empty_directory(RESTART_CACHE)
+    atexit.unregister(remove_empty_directory)
 
 import numpy as np
 import pandas as pd
@@ -260,17 +270,9 @@ def loaded_repository_modules() -> set[str]:
     return loaded
 
 
-# Read before the repository's modules load, so the hashes describe the
-# code that runs, and so a run that might read cached bytecode in place of
-# that code cannot write the receipt. A hashed module a program loaded
-# before the builder may hold other code than the file hashed now, from
-# bytecode or from before the checkout changed, so it stops the receipt.
-STARTUP_READS_NO_BYTECODE = reads_no_bytecode()
-if RESTART_CACHE is not None:
-    # Checked and empty: -B keeps Python from writing there, and a missing
-    # cache holds no bytecode either, so removing it now leaves nothing
-    # behind even if a signal ends the run.
-    remove_empty_directory(RESTART_CACHE)
+# A hashed module a program loaded before the builder may hold other code
+# than the file hashed now, from bytecode or from before the checkout
+# changed, so it stops the receipt.
 STARTUP_PRELOADED = sorted(
     loaded_repository_modules()
     & (set(CODE_PATHS) - {"scripts/build_ce_choice_ratios.py"})
@@ -412,7 +414,8 @@ def unavailable_reason(target: int, cell: Cell, result) -> str | None:
     return result.unavailable
 
 
-#: The most symbolic links one lookup follows, as on Linux.
+#: The most symbolic links :func:`places` follows in one chain of names,
+#: Linux's limit for a lookup.
 MAX_LINKS = 40
 
 
@@ -454,9 +457,14 @@ def places(name: str, directory: int | None = None) -> set[tuple]:
     An entry counts by its directory and its name's key, whether or not it
     exists, and by its own identity when it does, so another spelling, a
     hard link or a symbolic link, even a dangling one, shares a place with
-    the entry it leads to. It follows up to ``MAX_LINKS`` links, recording
-    the name the last of them leads to. ``name`` is relative to the open
-    ``directory``, or to the working directory when that is None.
+    the entry it leads to. It follows up to ``MAX_LINKS`` links in the
+    chain of names, recording the name the last of them leads to, and
+    joins each relative target to the path so far. Unlike the kernel, it
+    does not count links inside the directories on the way toward the
+    limit, and a chain whose joined path outgrows the system's path limit
+    stops early; the receipt's own path holds neither. ``name`` is
+    relative to the open ``directory``, or to the working directory when
+    that is None.
     """
     found = set()
     path = name
@@ -474,22 +482,26 @@ def places(name: str, directory: int | None = None) -> set[tuple]:
     return found
 
 
-def is_receipt(directory: int, name: str, receipt_dir: int) -> bool:
-    """Whether ``name`` in the open ``directory`` names the receipt.
+def is_receipt(
+    directory: int, name: str, receipt_dir: int, path: Path
+) -> bool:
+    """Whether ``name`` in the open ``directory``, which ``path`` names,
+    names the receipt.
 
     Case- and normalization-insensitive file systems, hard links and
     symbolic links give the receipt's entry other names. ``name`` names
-    the receipt when it leads through a place the receipt's name, in the
-    open ``receipt_dir`` the receipt is written through, leads through,
-    even if the file there does not exist yet: a link to a receipt not yet
-    built, or a dangling link at the receipt's path that leads to
-    ``name``. Looking the receipt up in that directory, not by its path,
-    keeps a link changed after it opened from moving the check away from
-    the write.
+    the receipt when it leads through a place the receipt's name leads
+    through, even if the file there does not exist yet: a link to a
+    receipt not yet built, or a dangling link at the receipt's path that
+    leads to ``name``. Each side is looked up two ways, through the
+    directory opened for it, which the write goes through, and by its path
+    as that resolves now, and a match either way counts. So a link changed
+    after the directories opened can neither move the check away from the
+    write nor move the receipt's path onto the output unseen.
     """
-    return not places(name, directory).isdisjoint(
-        places(OUTPUT.name, receipt_dir)
-    )
+    output = places(name, directory) | places(str(path))
+    receipt = places(OUTPUT.name, receipt_dir) | places(str(OUTPUT))
+    return not output.isdisjoint(receipt)
 
 
 def open_directory(path: Path, held: contextlib.ExitStack) -> int:
@@ -640,9 +652,16 @@ def main() -> None:
         # receipt's now, before any check, and make every later check and
         # the write through these handles, so a link made or changed later
         # cannot move the write.
-        output_dir = open_directory(output.parent, held)
         receipt_dir = open_directory(OUTPUT.parent, held)
-        committed = is_receipt(output_dir, output.name, receipt_dir)
+        if args.output is None:
+            # One open, so a link changed between two opens cannot make
+            # the default destination look like another file.
+            output_dir, committed = receipt_dir, True
+        else:
+            output_dir = open_directory(output.parent, held)
+            committed = is_receipt(
+                output_dir, output.name, receipt_dir, output
+            )
         if args.skip_standard_errors and committed:
             parser.error(
                 "--skip-standard-errors writes a diagnostic grid; give an "
@@ -1055,7 +1074,9 @@ def build_grid(
             "The committed receipt needs the builder to load exactly its "
             "hashed code: " + ", ".join(gaps)
         )
-    if not committed and is_receipt(output_dir, output_name, receipt_dir):
+    if not committed and is_receipt(
+        output_dir, output_name, receipt_dir, output
+    ):
         raise RuntimeError(
             f"{output} names the committed receipt now; give another --output"
         )

@@ -182,8 +182,9 @@ the same way), the builder therefore restarts itself under
 `python -B -X pycache_prefix=<new empty directory>` before it loads any
 repository module, so every module compiles from its source. The
 restarted run removes that directory once it has checked that it is
-empty, since `-B` keeps Python from writing there, so a signal that ends
-the run later leaves nothing behind. A run already under `-B` with an
+empty, before it loads numpy or pandas, since `-B` keeps Python from
+writing there, so only a signal in the restart's first fraction of a
+second leaves it behind. A run already under `-B` with an
 empty `PYTHONPYCACHEPREFIX` goes on without restarting. A run started any
 other way, such as through `runpy`, IPython's `%run` or an import that
 calls `main()`, does not restart, since rerunning its command line would
@@ -193,26 +194,33 @@ builder loaded, and no module the receipt hashes, other than the builder,
 had loaded before it: such a module may hold code from bytecode, or from
 before the checkout changed, that the receipt's hashes do not describe.
 
-The builder opens the destination's directory and the receipt's when it
-starts and makes its checks and the write through those handles: a new
-file, with the usual permissions (0644 under the default umask), created
-inside the directory and renamed into place, so renaming the directory or
-changing a link during the run cannot move the write, nor move the check
-of whether the destination names the receipt away from the receipt the
-build would write. Any name for the receipt counts as the receipt: its
-file name spelled in another case or another Unicode normalization, a hard
-link, a symbolic link to it, even before it exists, or the place a
-symbolic link at the receipt's path leads, even a dangling one, after up
-to 40 links, as on Linux. The builder folds case and normalization on
-every file system, but only in the file name and, for a link to a place
-not made yet, in the names of directories that do not exist: an existing
-directory counts by its identity, so on a case-sensitive file system a
-file name that differs from the receipt's only in case counts as the
-receipt, while a directory spelled in another case is another directory.
-Given such a name, the builder writes the receipt itself and reports the
-receipt's path. `--skip-standard-errors` drops the replicate runs, which
-take most of the time; its grid is a diagnostic, so the builder refuses to
-write it to any name for the receipt.
+The builder opens the receipt's directory when it starts, and the
+destination's when that is another, and writes through those handles: a
+new file, with the usual permissions (0644 under the default umask),
+created inside the directory and renamed into place, so renaming the
+directory or changing a link during the run cannot move the write. It
+checks whether the destination names the receipt at the start and, for a
+diagnostic grid, again at the end, both through those handles and by the
+two paths as they resolve then, and a match either way counts, so a link
+changed during the run can neither move the check away from the write
+nor move the receipt's path onto the diagnostic grid unseen. Any name for
+the receipt counts as the receipt: its file name spelled in another case
+or another Unicode normalization, a hard link, a symbolic link to it,
+even before it exists, or the place a symbolic link at the receipt's path
+leads, even a dangling one, after up to 40 links in the chain of names
+(unlike the kernel's lookup, the count leaves out links inside the
+directories on the way, and a chain of relative links whose joined path
+outgrows the system's limit stops early). The builder folds case and
+normalization on every file system, but only in the file name and, for a
+link to a place not made yet, in the names of directories that do not
+exist: an existing directory counts by its identity, so on a
+case-sensitive file system a file name that differs from the receipt's
+only in case counts as the receipt, while a directory spelled in another
+case is another directory. Given such a name, the builder writes the
+receipt itself and reports the receipt's path. `--skip-standard-errors`
+drops the replicate runs, which take most of the time; its grid is a
+diagnostic, so the builder refuses to write it to any name for the
+receipt.
 
 The committed-grid tests in `tests/test_ce_choices.py` check the receipt's
 records and structure. The receipt must list every module the builder

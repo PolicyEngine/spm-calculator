@@ -1029,33 +1029,46 @@ def test_a_bundle_link_changed_after_loading_stops_the_build(
     assert not (tmp_path / "grid.json").exists()
 
 
+@pytest.mark.parametrize("to_receipts", [False, True])
 def test_an_output_directory_made_at_the_start_keeps_the_write(
-    receipt, tmp_path, monkeypatch
+    receipt, tmp_path, monkeypatch, to_receipts
 ):
     # A missing output directory is made when the run starts; a link put
-    # at its name later, here to the receipt's directory, cannot take the
-    # write there.
+    # at its name later cannot take the write elsewhere. When the link
+    # leads to the receipt's directory, the output's path names the receipt
+    # at the end, so the diagnostic grid stops instead.
     fresh, moved = tmp_path / "fresh", tmp_path / "moved"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    target = receipt.parent if to_receipts else elsewhere
     real = builder.sha256
 
     def swap(path):
         if not fresh.is_symlink():
             if fresh.exists():
                 fresh.rename(moved)
-            fresh.symlink_to(receipt.parent)
+            fresh.symlink_to(target)
         return real(path)
 
     monkeypatch.setattr(builder, "sha256", swap)
     folder = tmp_path / "data"
     folder.mkdir()
-    build(
+    run = functools.partial(
+        build,
         folder,
         [BASELINE],
         argv=["--skip-standard-errors"],
         output=fresh / receipt.name,
     )
+    if to_receipts:
+        with pytest.raises(RuntimeError, match="names the committed receipt"):
+            run()
+        assert not (moved / receipt.name).exists()
+    else:
+        run()
+        assert (moved / receipt.name).exists()
     assert receipt.read_text() == "{}"
-    assert (moved / receipt.name).exists()
+    assert not (elsewhere / receipt.name).exists()
 
 
 @pytest.mark.parametrize(
@@ -1315,6 +1328,64 @@ def test_the_end_check_looks_in_the_directory_opened_for_the_receipt(
     assert not output.exists()
 
 
+def test_the_end_check_follows_the_receipts_path_too(tmp_path, monkeypatch):
+    # The receipt's path, through a link to the first directory, moves
+    # during the run to the second, where the diagnostic grid goes; the
+    # grid would land at the receipt's path, so it stops, though the held
+    # receipt is elsewhere.
+    first, second, receipts = two_receipt_directories(tmp_path, monkeypatch)
+    output = second / builder.OUTPUT.name
+    output.unlink()
+    code_state = builder.code_state
+
+    def retarget_at_the_end():
+        receipts.unlink()
+        receipts.symlink_to(second)
+        return code_state()
+
+    monkeypatch.setattr(builder, "code_state", retarget_at_the_end)
+    with pytest.raises(RuntimeError, match="names the committed receipt now"):
+        build(
+            tmp_path,
+            [BASELINE],
+            argv=["--skip-standard-errors"],
+            output=output,
+        )
+    assert not output.exists()
+    assert (first / builder.OUTPUT.name).read_text() == "{}"
+
+
+def test_the_default_output_is_the_receipt_whatever_a_link_does(
+    tmp_path, monkeypatch, capsys
+):
+    # Without --output the builder opens the receipt's directory once, so a
+    # link that moves right after the open cannot make the default
+    # destination a diagnostic one.
+    first, second, receipts = two_receipt_directories(tmp_path, monkeypatch)
+    real, opened = builder.open_directory, []
+
+    def open_then_retarget(path, held):
+        opened.append(real(path, held))
+        receipts.unlink()
+        receipts.symlink_to(second)
+        return opened[-1]
+
+    monkeypatch.setattr(builder, "open_directory", open_then_retarget)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["build", "--skip-standard-errors", "--cache-dir", str(cache)],
+    )
+    with pytest.raises(SystemExit):
+        builder.main()
+    assert plain(capsys.readouterr().err).endswith(DIAGNOSTIC_REFUSAL)
+    assert len(opened) == 1
+    for folder in (first, second):
+        assert (folder / builder.OUTPUT.name).read_text() == "{}"
+
+
 @pytest.mark.parametrize(
     ("links", "exists", "named"),
     [
@@ -1346,7 +1417,9 @@ def test_the_receipt_check_follows_as_many_links_as_linux(
         for folder in (out, receipts)
     ]
     try:
-        assert builder.is_receipt(held[0], output.name, held[1]) is named
+        assert (
+            builder.is_receipt(held[0], output.name, held[1], output) is named
+        )
     finally:
         for directory in held:
             os.close(directory)
@@ -1578,15 +1651,21 @@ def test_a_restarted_run_ended_by_a_signal_leaves_no_cache(tmp_path):
     assert not cache.exists()
 
 
-def test_a_restarted_run_that_stops_before_startup_leaves_no_cache(tmp_path):
-    # A restarted run that stops before startup removes its cache, here
-    # because numpy fails to import, leaves it to the exit handler the
-    # restart registered.
+def test_a_restarted_run_removes_its_cache_before_the_imports(tmp_path):
+    # The restarted run checks and removes its cache before numpy and
+    # pandas load, which take seconds to compile from source, so a signal
+    # during them leaves nothing behind. The stand-in numpy fails either
+    # way, saying whether the cache was still there.
     cache = tmp_path / "pycache"
     cache.mkdir()
     stub = tmp_path / "stub"
     stub.mkdir()
-    (stub / "numpy.py").write_text("raise ImportError('numpy stands in')\n")
+    (stub / "numpy.py").write_text(
+        "import os, sys\n"
+        "if os.path.exists(sys.pycache_prefix):\n"
+        "    raise ImportError('the cache is still there')\n"
+        "raise ImportError('numpy stands in')\n"
+    )
     env = {
         name: value
         for name, value in os.environ.items()
