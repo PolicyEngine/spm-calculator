@@ -619,6 +619,27 @@ def test_the_loader_stops_on_a_newid_that_is_not_whole(
         load_detailed_items(hand_bundle(tmp_path, fmli=fmli, records=records))
 
 
+#: Unit 1's NEWID near 2**53, where pandas' parser moves whole IDs written
+#: with a point: it reads ``7728619602461188.0``, the next unit, as this
+#: one, and ``4378950860017470.0`` as 4378950860017470.5.
+BIG_UNIT = 7728619602461187
+#: Whole IDs written other than in plain digits, which the loader refuses
+#: rather than read.
+NOT_PLAIN = [
+    f"{BIG_UNIT + 1}.0",
+    "4378950860017470.0",
+    "77286196024611.88e2",
+    f"-{2**53 - 1}.000",
+    "1.0",
+    "1e1",
+    "+4",
+    "-0",
+    "\xa01",
+    "1\u3000",
+    "1\n",
+]
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -629,17 +650,19 @@ def test_the_loader_stops_on_a_newid_that_is_not_whole(
         2**53,
         -(2**53),
         2**53 + 1,
+        1 + 2j,
         "1x",
         True,
         *FINE_FRACTIONS,
+        *NOT_PLAIN,
         "4503599627370495.5",
         "15e-1",
         str(2**53),
-        str(-(2**53)),
+        "9" * 5000,
         "1_5",
         "١",
         "Infinity",
-        Decimal(FINE_FRACTIONS[0]),
+        "1e1000000000000000000",
         Decimal("NaN"),
         Decimal("sNaN"),
         Decimal("Infinity"),
@@ -647,42 +670,32 @@ def test_the_loader_stops_on_a_newid_that_is_not_whole(
 )
 def test_whole_ids_refuse_what_a_cast_would_change(bad):
     """``2**53 + 1`` reads as the float ``2**53``, so the bound is strict.
-    Text is read as written: pandas reads :data:`FINE_FRACTIONS` as 1 and
-    ``4503599627370495.5``, which a float64 holds, as ``2**52 - 1``. A
-    Decimal is read as it stands, not as a float. Text must be an ASCII
-    numeral, as pandas would read it: Python's Decimal reads ``1_5`` as
-    15 and the Arabic-Indic digit one as 1. A Decimal NaN must raise the
-    caller's error, not decimal's."""
+    Text must be plain ASCII digits, which is how the interview files
+    write NEWIDs: pandas reads :data:`FINE_FRACTIONS` as 1, and
+    ``4503599627370495.5``, which a float64 holds, as ``2**52 - 1``;
+    Python's Decimal and int read ``1_5`` as 15 and the Arabic-Indic digit
+    one as 1. Every refusal raises the caller's error, not one of pandas',
+    decimal's or int's."""
     with pytest.raises(RuntimeError, match="unit IDs must be whole numbers"):
         items.whole_ids(pd.Series([1, 2, bad]), "unit IDs", RuntimeError)
 
 
-#: Unit 1's NEWID near 2**53, where pandas' parser moves whole IDs written
-#: with a point: it reads ``7728619602461188.0``, the next unit, as this
-#: one, and ``4378950860017470.0`` as 4378950860017470.5.
-BIG_UNIT = 7728619602461187
-BIG_TEXTS = [
-    f"{BIG_UNIT + 1}.0",
-    "4378950860017470.0",
-    "77286196024611.88e2",
-    f"{2**53 - 1}",
-    f"-{2**53 - 1}.000",
-]
+def test_whole_ids_refuse_an_int_too_large_for_a_float():
+    """pandas raises OverflowError on it, which must come out as the
+    caller's error."""
+    huge = pd.Series([1, 2, 10**400], dtype=object)
+    with pytest.raises(RuntimeError, match="unit IDs must be whole numbers"):
+        items.whole_ids(huge, "unit IDs", RuntimeError)
 
 
 @pytest.mark.parametrize("dtype", [object, str])
-@pytest.mark.parametrize("text", BIG_TEXTS)
+@pytest.mark.parametrize(
+    "text", [f"{BIG_UNIT + 1}", f"{2**53 - 1}", " 0042 ", "\t7\t", "0"]
+)
 def test_whole_ids_take_the_id_the_text_writes(text, dtype):
     ids = items.whole_ids(pd.Series(["1", text], dtype=dtype), "unit IDs")
     assert ids.dtype == np.int64
-    assert ids.tolist() == [1, int(Decimal(text))]
-
-
-def test_whole_ids_take_the_id_a_decimal_holds():
-    ids = items.whole_ids(
-        pd.Series([1, Decimal(BIG_TEXTS[0]), "2"]), "unit IDs"
-    )
-    assert ids.tolist() == [1, BIG_UNIT + 1, 2]
+    assert ids.tolist() == [1, int(text)]
 
 
 def renumbered_bundle(tmp_path, unit, records):
@@ -706,9 +719,9 @@ def renumbered_bundle(tmp_path, unit, records):
     ],
 )
 def test_the_loader_reads_long_newid_text_as_written(tmp_path, side, match):
-    """Read by pandas' parser, a record of the unit after :data:`BIG_UNIT`,
-    written with a point, would join :data:`BIG_UNIT`."""
-    records, text = list(RECORDS), f"{BIG_UNIT + 1}.0"
+    """A record of the unit after :data:`BIG_UNIT` stays that unit, and so
+    names a unit the FMLI file lacks."""
+    records, text = list(RECORDS), f"{BIG_UNIT + 1}"
     if side == "record":
         records[MEALS_AS_PAY] = (text, 5, 1, "MIS", 800700, 20.0)
     else:
@@ -717,16 +730,45 @@ def test_the_loader_reads_long_newid_text_as_written(tmp_path, side, match):
         load_detailed_items(renumbered_bundle(tmp_path, BIG_UNIT, records))
 
 
-def test_the_loader_keeps_a_whole_newid_written_with_a_point(tmp_path):
-    """pandas' parser reads this unit's ID, written with a point, as a
-    fraction."""
-    unit, records = 4378950860017470, list(RECORDS)
-    records[MEALS_AS_PAY] = (f"{unit}.0", 5, 1, "MIS", 800700, 20.0)
+@pytest.mark.parametrize("side", ["record", "apparel"])
+def test_the_loader_refuses_a_newid_written_with_a_point(tmp_path, side):
+    """pandas' parser reads ``7728619602461188.0`` as :data:`BIG_UNIT`, so
+    the record would join that unit."""
+    records, text = list(RECORDS), f"{BIG_UNIT + 1}.0"
+    if side == "record":
+        records[MEALS_AS_PAY] = (text, 5, 1, "MIS", 800700, 20.0)
+    else:
+        records.append((text, 10, 1, "CLA", APPAREL_SHIRT_UCCS[0], 40.0))
+    with pytest.raises(ValueError, match="NEWIDs must be whole numbers"):
+        load_detailed_items(renumbered_bundle(tmp_path, BIG_UNIT, records))
+
+
+def test_the_loader_keeps_a_long_plain_newid(tmp_path):
+    unit, records = BIG_UNIT, list(RECORDS)
+    records[MEALS_AS_PAY] = (str(unit), 5, 1, "MIS", 800700, 20.0)
     out, check = load_detailed_items(
         renumbered_bundle(tmp_path, unit, records)
     )
     assert out.loc[out["UCC"] == 800700, "NEWID"].tolist() == [unit]
     assert check["largest_unit_gap_dollars"]["FDMAP"] == 0.0
+
+
+def test_the_loader_stops_when_its_merge_keys_name_other_units(
+    tmp_path, monkeypatch
+):
+    """The EXPN merges key on numeric_keys' NEWIDs, which must be the units
+    the records write."""
+    real = items.numeric_keys
+
+    def shifted(frame, columns):
+        out = real(frame, columns)
+        if "NEWID" in columns and "RTYPE" in frame:
+            out["NEWID"] = out["NEWID"].replace(1, 2)
+        return out
+
+    monkeypatch.setattr(items, "numeric_keys", shifted)
+    with pytest.raises(ValueError, match="name other units than the file"):
+        load_detailed_items(hand_bundle(tmp_path))
 
 
 @pytest.mark.parametrize(
@@ -735,7 +777,7 @@ def test_the_loader_keeps_a_whole_newid_written_with_a_point(tmp_path):
         [1, 2, 2**53 - 1],
         [1.0, 2.0, -3.0],
         ["1", "2", " 3 "],
-        ["1.0", "1e1", "-0", "+4"],
+        ["0042", "\t7", "8 ", "0"],
         [1, "2", 3.0],
     ],
 )
@@ -2258,16 +2300,24 @@ def test_the_code_42_counts_stop_on_a_newid_that_is_not_whole(side, bad):
         code_42_counts(units, records)
 
 
-def test_the_code_42_counts_read_newid_text_as_written():
+@pytest.mark.parametrize(
+    "text, match",
+    [
+        (f"{BIG_UNIT + 1}", "records name units not in"),
+        (f"{BIG_UNIT + 1}.0", "FMLI NEWIDs in the code-42 counts must be"),
+    ],
+)
+def test_the_code_42_counts_read_newid_text_as_written(text, match):
     """Read by pandas' parser, the FMLI unit after :data:`BIG_UNIT`,
-    written with a point, would meet :data:`BIG_UNIT`'s records."""
+    written with a point, would meet :data:`BIG_UNIT`'s records; written in
+    plain digits it stays its own unit, and with a point it is refused."""
     from scripts.compare_ce_inkind_bls_shares import code_42_counts
 
     units = CODE_42_UNITS.astype({"NEWID": object})
-    units.loc[units["NEWID"] == 1, "NEWID"] = f"{BIG_UNIT + 1}.0"
+    units.loc[units["NEWID"] == 1, "NEWID"] = text
     records = code_42_records(CODE_42_RECORDS)
     records = records.assign(NEWID=records["NEWID"].replace(1, BIG_UNIT))
-    with pytest.raises(RuntimeError, match="records name units not in"):
+    with pytest.raises(RuntimeError, match=match):
         code_42_counts(units, records)
 
 

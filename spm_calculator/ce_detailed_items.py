@@ -83,7 +83,6 @@ from __future__ import annotations
 import re
 import zipfile
 from dataclasses import asdict, dataclass, fields
-from decimal import Decimal
 from typing import Mapping, Optional
 
 import numpy as np
@@ -595,12 +594,11 @@ def _holds_booleans(cells: pd.Series) -> bool:
 #: whole number below it exactly, so an ID moves to int64 unchanged.
 _EXACT_IDS = 2**53
 
-#: Text a unit ID may be written in: an ASCII decimal numeral, spaces
-#: around it allowed. :class:`~decimal.Decimal` reads more, such as
-#: ``1_5`` as 15 and other scripts' digits, which pandas refuses.
-_NUMERAL = re.compile(
-    r"\s*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\s*"
-)
+#: Text a unit ID may be written in: ASCII digits, with spaces or tabs
+#: around them, as the interview files write every ``NEWID``. A sign, a
+#: point, an exponent, other scripts' digits or other whitespace is
+#: refused rather than read.
+_NUMERAL = re.compile(r"[ \t]*[0-9]+[ \t]*", re.ASCII)
 
 
 def whole_ids(
@@ -609,31 +607,36 @@ def whole_ids(
     """``values``, unit IDs such as ``NEWID``, as int64.
 
     Raises ``error`` unless each ID is a whole number under 2**53 in
-    absolute value, so the cast changes no ID and no two IDs meet. A
-    bare cast would read ``NEWID`` 1.5 as unit 1. Text and
-    :class:`~decimal.Decimal` IDs are read exactly, as written, and the
-    ID is the number written: pandas' parser reads ``1.0000000000000001``
-    as 1 and ``7728619602461188.0`` as 7728619602461187. Other numbers
-    are checked as float64, so a fraction their parser has already
-    rounded away is past seeing.
+    absolute value, so the cast changes no ID and no two IDs meet, and
+    each text ID is plain digits (see :data:`_NUMERAL`). A bare cast would
+    read ``NEWID`` 1.5 as unit 1, and pandas' parser reads the text
+    ``1.0000000000000001`` as 1 and ``7728619602461188.0`` as
+    7728619602461187; text in plain digits is read exactly. Other numbers
+    are checked as float64, so a fraction their parser has already rounded
+    away is past seeing.
     """
-    message = f"{what} must be whole numbers under 2**53 in absolute value"
+    message = (
+        f"{what} must be whole numbers under 2**53 in absolute value, "
+        "and plain digits when written as text"
+    )
     if _holds_booleans(values):
         raise error(message)
     ids = np.zeros(len(values), dtype=np.int64)
     written = np.zeros(len(values), dtype=bool)
     if not pd.api.types.is_numeric_dtype(values):
         for position, cell in enumerate(values):
-            if isinstance(cell, (str, Decimal)):
+            if isinstance(cell, str):
                 number = _written_id(cell)
                 if number is None:
                     raise error(message)
                 ids[position], written[position] = number, True
     try:
-        parsed = pd.to_numeric(values[~written], errors="raise").to_numpy(
-            dtype=float, na_value=np.nan
-        )
-    except (TypeError, ValueError) as cause:
+        parsed = pd.to_numeric(values[~written], errors="raise")
+        if pd.api.types.is_complex_dtype(parsed):
+            raise TypeError("complex unit IDs")
+        parsed = parsed.to_numpy(dtype=float, na_value=np.nan)
+    except (TypeError, ValueError, ArithmeticError) as cause:
+        # ArithmeticError: a Decimal sNaN, or an int too large for a float.
         raise error(message) from cause
     # NaN fails the first test and an infinity the second.
     whole = (np.floor(parsed) == parsed) & (np.abs(parsed) < _EXACT_IDS)
@@ -643,20 +646,18 @@ def whole_ids(
     return ids
 
 
-def _written_id(cell: str | Decimal) -> int | None:
-    """``cell`` as the whole number it writes, read exactly, or ``None``
-    unless it writes one under 2**53 in absolute value."""
-    if isinstance(cell, str):
-        if not _NUMERAL.fullmatch(cell):
-            return None
-        cell = Decimal(cell)
-    # Ordering a NaN raises InvalidOperation, so is_finite comes first.
-    # The bound comes before int(), which would build any huge number.
-    if not cell.is_finite() or not -_EXACT_IDS < cell < _EXACT_IDS:
+def _written_id(cell: str) -> int | None:
+    """The unit ID ``cell`` writes in plain digits, or ``None`` unless it
+    writes one that way under 2**53."""
+    if not _NUMERAL.fullmatch(cell):
         return None
-    if cell != cell.to_integral_value():
+    digits = cell.strip(" \t").lstrip("0") or "0"
+    # 2**53 has 16 digits; a longer string is past it, and int() would
+    # refuse a long enough one with a ValueError of its own.
+    if len(digits) > 16:
         return None
-    return int(cell)
+    number = int(digits)
+    return number if number < _EXACT_IDS else None
 
 
 #: EXPN property classes, as small integer codes.
@@ -946,7 +947,8 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     Raises:
         ValueError: On a missing source, a quarter outside :data:`COVERAGE`, an
             FMLI or record ``NEWID`` that :func:`whole_ids` refuses (FMLI's as
-            read, a record's as the file writes it), a repeated ``NEWID``, a
+            read, a record's as the file writes it) or that reads as another
+            unit as a number, a repeated ``NEWID``, a
             record for a unit not in ``fmli``, a nonfinite cost, summary text
             that is neither a number nor blank (``True`` and ``False``
             included), a nonfinite gap or a summary the records miss, a record
@@ -986,8 +988,8 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
                 dtype=str,
                 low_memory=False,
             )
-        # whole_ids reads NEWIDs as the file writes them: numeric_keys'
-        # floats would read 1.0000000000000001 as unit 1.
+        # whole_ids reads NEWIDs as the file writes them, in plain digits:
+        # numeric_keys would read 1.0000000000000001 as unit 1.
         written = mtbi["NEWID"]
         mtbi = numeric_keys(mtbi, [*_KEYS, "UCC"])
         apparel, apparel_check = _apparel_records(
@@ -1003,6 +1005,13 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     if mtbi["NEWID"].isna().any():
         raise ValueError(f"{target}: a record lacks its NEWID")
     record_unit = whole_ids(written, f"{target}: NEWIDs")
+    # The EXPN merges below key on numeric_keys' NEWIDs, so those must be
+    # the units the records write.
+    if not (mtbi["NEWID"].to_numpy(dtype=float) == record_unit).all():
+        raise ValueError(
+            f"{target}: NEWIDs read as numbers name other units than the "
+            "file writes"
+        )
     unknown = pd.Index(record_unit).difference(pd.Index(newids.to_numpy()))
     if len(unknown):
         raise ValueError(
@@ -1182,7 +1191,7 @@ def _summary_amount(fmli: pd.DataFrame, column: str, member: str) -> pd.Series:
     cells = fmli[column].replace(r"^\s*$", np.nan, regex=True)
     try:
         return pd.to_numeric(cells, errors="raise").fillna(0.0)
-    except ValueError as error:
+    except (ValueError, OverflowError) as error:
         raise ValueError(message) from error
 
 

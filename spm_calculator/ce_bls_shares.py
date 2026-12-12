@@ -862,9 +862,14 @@ def read_home_equity(
     ucc = pd.to_numeric(mtbi["UCC"], errors="coerce")
     rows = mtbi.loc[ucc.isin(wanted)]
     ucc = ucc.loc[rows.index].to_numpy()
-    values = rows[["COST", "REF_YR", "REF_MO"]].apply(
-        pd.to_numeric, errors="raise"
-    )
+    try:
+        values = rows[["COST", "REF_YR", "REF_MO"]].apply(
+            pd.to_numeric, errors="raise"
+        )
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(
+            f"{target}: mortgage costs and reference dates must be numbers"
+        ) from error
     if not np.isfinite(values.to_numpy(dtype=float)).all():
         raise ValueError(f"{target}: mortgage records must be finite")
     ref_year = values["REF_YR"].to_numpy()
