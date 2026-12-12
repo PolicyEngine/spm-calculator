@@ -202,18 +202,20 @@ directory or changing a link during the run cannot move the write. It
 checks whether the destination names the receipt at the start and, for a
 diagnostic grid, again at the end, both through those handles and by the
 two paths as they resolve then, and a match either way counts, so a link
-changed during the run can neither move the check away from the write
-nor move the receipt's path onto the diagnostic grid unseen. Any name for
-the receipt counts as the receipt: its file name spelled in another case
-or another Unicode normalization, a hard link, a symbolic link to it,
-even before it exists, or the place a symbolic link at the receipt's path
-leads, even a dangling one, after up to 40 links in the chain of names
-(unlike the kernel's lookup, the count leaves out links inside the
-directories on the way, and a chain of relative links whose joined path
-outgrows the system's limit stops early). The builder folds case and
-normalization on every file system, but only in the file name and, for a
-link to a place not made yet, in the names of directories that do not
-exist: an existing directory counts by its identity, so on a
+changed before the end check can neither move the check away from the
+write nor move the receipt's path onto the diagnostic grid unseen. The end
+check comes before the grid is serialized and renamed into place, and a
+link changed after it can still move the receipt's path onto the grid. Any
+name for the receipt counts as the receipt: its file name spelled in
+another case or another Unicode normalization, a hard link, a symbolic
+link to it, even before it exists, or the place a symbolic link at the
+receipt's path leads, even a dangling one, after up to 40 links in the
+chain of names (unlike the kernel's lookup, the count leaves out links
+inside the directories on the way, and a chain of relative links whose
+joined path outgrows the system's limit stops early). The builder folds
+case and normalization on every file system, but only in the file name
+and, for a link to a place not made yet, in the names of directories that
+do not exist: an existing directory counts by its identity, so on a
 case-sensitive file system a file name that differs from the receipt's
 only in case counts as the receipt, while a directory spelled in another
 case is another directory. Given such a name, the builder writes the
