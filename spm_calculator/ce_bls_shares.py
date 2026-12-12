@@ -195,6 +195,11 @@ HOME_EQUITY_INPUTS = tuple(
 #: Dollars of disagreement :func:`read_home_equity` accepts between a unit's
 #: MTBI records and the FMLI summary they sum.
 MTBI_TOLERANCE = 0.01
+#: The reference years (``REF_YR``) :func:`read_home_equity` accepts: wide
+#: enough for any CE file (2014 to 2025 in the 2014Q2-2025Q1 files) and
+#: narrow enough that the month index ``REF_YR * 12 + REF_MO`` stays far
+#: inside int64. A whole ``REF_YR`` of 2019 + 2**62 would wrap to 2019.
+REF_YEARS = (1, 9999)
 #: Amounts the replication's shelter holds beyond BLS's written
 #: definition, or food beyond it, with the columns that hold each.
 _REMOVED_PAIRS = {**_FMLI_REMOVED_PAIRS, **HOME_EQUITY_COLUMNS}
@@ -821,9 +826,12 @@ def read_home_equity(
     Raises:
         ValueError: If ``fmli`` lacks its source or one collection quarter,
             a ``NEWID`` repeats, a record names a unit not in ``fmli``, a
-            cost or reference month does not parse as a finite number, a
-            reference month falls outside the two quarters, or a unit's
-            records miss a summary by more than ``tolerance``.
+            cost or reference date does not parse as a finite number, a
+            reference year or month is not a whole number, a reference
+            year falls outside :data:`REF_YEARS` (1 to 9999), a reference
+            month falls outside 1 to 12, a reference date falls outside
+            the two quarters, or a unit's records miss a summary by more
+            than ``tolerance``.
     """
     source = fmli.attrs.get("source") or {}
     bundle, member = source.get("bundle_path"), source.get("member")
@@ -854,18 +862,34 @@ def read_home_equity(
     ucc = pd.to_numeric(mtbi["UCC"], errors="coerce")
     rows = mtbi.loc[ucc.isin(wanted)]
     ucc = ucc.loc[rows.index].to_numpy()
-    values = rows[["COST", "REF_YR", "REF_MO"]].apply(
-        pd.to_numeric, errors="raise"
-    )
+    try:
+        values = rows[["COST", "REF_YR", "REF_MO"]].apply(
+            pd.to_numeric, errors="raise"
+        )
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(
+            f"{target}: mortgage costs and reference dates must be numbers"
+        ) from error
     if not np.isfinite(values.to_numpy(dtype=float)).all():
         raise ValueError(f"{target}: mortgage records must be finite")
+    ref_year = values["REF_YR"].to_numpy()
+    ref_month = values["REF_MO"].to_numpy()
+    if (ref_year != np.floor(ref_year)).any():
+        raise ValueError(f"{target}: REF_YR must be a whole number")
+    first, last = REF_YEARS
+    if ((ref_year < first) | (ref_year > last)).any():
+        raise ValueError(f"{target}: REF_YR must be from {first} to {last}")
+    if (ref_month != np.floor(ref_month)).any():
+        raise ValueError(f"{target}: REF_MO must be a whole number")
+    if ((ref_month < 1) | (ref_month > 12)).any():
+        raise ValueError(f"{target}: REF_MO must be from 1 to 12")
     unknown = pd.Index(rows["NEWID"]).difference(pd.Index(newids))
     if len(unknown):
         raise ValueError(
             f"{target}: {len(unknown)} NEWIDs with mortgage records are not "
             f"in {member}"
         )
-    month = values["REF_YR"].to_numpy() * 12 + values["REF_MO"].to_numpy() - 1
+    month = ref_year * 12 + ref_month - 1
     reference = month // 3
     this_quarter = reference == 4 * year + quarter - 1
     last_quarter = reference == 4 * year + quarter - 2

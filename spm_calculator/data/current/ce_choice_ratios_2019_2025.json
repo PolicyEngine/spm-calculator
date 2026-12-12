@@ -103455,10 +103455,10 @@
  ],
  "classification": "research_sensitivity_ratios",
  "code_sha256": {
-  "scripts/build_ce_choice_ratios.py": "134ec7e1ed0521d1dc3d62a972d2b6d5886d00d0cba76531a27327a7d22d6399",
+  "scripts/build_ce_choice_ratios.py": "0889f95d6600efdc59cf0e58d1316dd764db1c668fa8f2c7a150873446a92d86",
   "scripts/replicate_current_ce.py": "9186993d73fd0a247d8d12c6a4365ae6f7148a8d808b87a7903a95635db58047",
   "spm_calculator/__init__.py": "f4a685df3edc7ee84f7a048436486da3f60caaeb4ac3f79efdb7fe2fd087b55f",
-  "spm_calculator/ce_bls_shares.py": "55066615aac62a0f8b85ad819ed458969a63b79c5698c209a9c2d45f2640586e",
+  "spm_calculator/ce_bls_shares.py": "39727bf2cdd4b9f7690db5901a06c455aa6dbb98abfbd1ec0c8940e25fecc535",
   "spm_calculator/ce_choices.py": "46a703cbfc31d1eb46b3cfb5de05991a11222ba2b86fcce404dae2ea0871c4a1",
   "spm_calculator/ce_decomposition.py": "39be6fc2ceef0764cbf1133a1f4ea39c67a4de6a4e781357f717a7a82d0e00c0",
   "spm_calculator/ce_inkind_stage.py": "68e881d04cfc8c35f5ca11fd7b6b60d88abfb0bc26921ad93f7ba8a390a8fd8c",
@@ -103480,8 +103480,8 @@
   "owner_without_mortgage"
  ],
  "generated_by": "scripts/build_ce_choice_ratios.py",
- "generated_on": "2026-12-11",
- "git_head": "168cbd645386b9754dc8efd5e0a5cf4aefc36ea5",
+ "generated_on": "2026-12-12",
+ "git_head": "e3939f89bc4cfc5b5597bc8fa3abba9b0ea3f4b3",
  "key_order": [
   "years",
   "lag",
@@ -103580,7 +103580,7 @@
   "pandas": "3.0.0",
   "python": "3.14.7"
  },
- "runtime_seconds": 1315,
+ "runtime_seconds": 1574,
  "schema_version": 1,
  "single_choice": {
   "1|1|fcsuti|with_children|47_53|pooled_band": {

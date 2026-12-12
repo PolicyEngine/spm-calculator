@@ -215,8 +215,10 @@ def roles_fixture():
     return fmli, memi
 
 
-def test_member_roles_count_partners_as_adults(tmp_path):
+@pytest.mark.parametrize("missing_age", [".", "", " "])
+def test_member_roles_count_partners_as_adults(tmp_path, missing_age):
     fmli, memi = roles_fixture()
+    memi["AGE"] = memi["AGE"].replace({".": missing_age, "6": "6.0"})
     roles, check = load_member_roles(memi_bundle(tmp_path, fmli, memi))
     assert roles[ADULTS_COLUMN].tolist() == [2, 3, 1]
     assert roles[CHILDREN_COLUMN].tolist() == [1, 2, 0]
@@ -266,6 +268,16 @@ def test_member_roles_reject_malformed_files(tmp_path, change, message):
     fmli, memi = roles_fixture()
     with pytest.raises(ValueError, match=message):
         load_member_roles(memi_bundle(tmp_path, fmli, change(memi)))
+
+
+@pytest.mark.parametrize("token", ["NA", "NaN", "NULL"])
+def test_member_roles_reject_pandas_na_tokens(tmp_path, token):
+    fmli, memi = roles_fixture()
+    memi["AGE"] = memi["AGE"].replace(".", token)
+    with pytest.raises(
+        ValueError, match="AGE must be blank or a whole number"
+    ):
+        load_member_roles(memi_bundle(tmp_path, fmli, memi))
 
 
 def test_item_level_frames_carry_their_rules():

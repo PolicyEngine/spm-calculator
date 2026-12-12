@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "generated_by": "scripts/tabulate_ce_internet_uccs.py",
-  "generated_on": "2026-12-03",
+  "generated_on": "2026-12-12",
   "classification": "current_retrospective_research",
-  "git_head": "277b5b5796d16b2b498b2b526c65e18e00a7da31",
+  "git_head": "693670de6d925d571b403c321300edc5fe0996f2",
   "code_sha256": {
     "scripts/tabulate_ce_internet_uccs.py": "b0fe329372c5ec4f3ca0adfec13aeead065fb2f191d9552a53d7a75839a536be",
     "spm_calculator/ce_internet.py": "c0a1a928b708a418cacef585f07c53a5da84b551d6540733251d9c5ca0fc0f73",
@@ -71,7 +71,7 @@
     },
     "components_receipt": {
       "path": "spm_calculator/data/current/ce_inkind_bls_components_2019_2025.json",
-      "sha256": "510f76c80df629370a0465e77b8a8aa368510da8bc95c52d2eceaea7fca04bf8"
+      "sha256": "e9bd3d30a93612c098dfea926dbf4f0a844378b940c780e2a7f4b072b2e9ec08"
     },
     "replication_receipt": {
       "path": "spm_calculator/data/current/ce_inkind_replication_2019_2025.json",
@@ -1693,5 +1693,5 @@
       }
     }
   },
-  "runtime_seconds": 13
+  "runtime_seconds": 16
 }

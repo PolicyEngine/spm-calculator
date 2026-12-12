@@ -743,15 +743,15 @@
   },
   "classification": "current_retrospective_research",
   "code_sha256": {
-    "scripts/compare_ce_inkind_bls_shares.py": "244957ee12f45b3dd28d9f0885c11e88be392c5a9a090d7370c6d8ac17d1a22b",
+    "scripts/compare_ce_inkind_bls_shares.py": "7503345845fafe0eece49fae208af40b81ecd4f28c850444c54abb431fb14603",
     "scripts/replicate_ce_inkind.py": "a8b3e16d767f1d688d361979dda206b43be0bdda721925ae0738792bef93d8ed",
-    "spm_calculator/ce_bls_shares.py": "55066615aac62a0f8b85ad819ed458969a63b79c5698c209a9c2d45f2640586e",
+    "spm_calculator/ce_bls_shares.py": "39727bf2cdd4b9f7690db5901a06c455aa6dbb98abfbd1ec0c8940e25fecc535",
     "spm_calculator/ce_decomposition.py": "39be6fc2ceef0764cbf1133a1f4ea39c67a4de6a4e781357f717a7a82d0e00c0",
-    "spm_calculator/ce_detailed_items.py": "13749cc582aeb011e2c9b0ec82cce6142d3f6d7e5ee5bdfe65ccba1888cadfde",
+    "spm_calculator/ce_detailed_items.py": "9b03f40f5232541dbb248a157d4f94071a478a7dc12d856271727a16b5fef2f9",
     "spm_calculator/ce_inkind.py": "1240e2707e666a42b2b46932cd23b259f1be43c03588c4c57dbd16e87553a729",
     "spm_calculator/ce_inkind_stage.py": "68e881d04cfc8c35f5ca11fd7b6b60d88abfb0bc26921ad93f7ba8a390a8fd8c",
     "spm_calculator/ce_internet.py": "c0a1a928b708a418cacef585f07c53a5da84b551d6540733251d9c5ca0fc0f73",
-    "spm_calculator/ce_item_sample.py": "2e3fda0bda0c43606a7d6be49474e5d011e126f311a3c0ee8e3552d8b9a7bc46",
+    "spm_calculator/ce_item_sample.py": "afeca36564bfe1afc9d23b92000de1fb6c26516c08eef46ffb93ca67fa950358",
     "spm_calculator/ce_threshold.py": "4efbe2b03f6b1f4eb2911ab0f79f5151bd655cc1e5addf42f5c4540ace1f852f",
     "spm_calculator/cps_asec.py": "ac4a1ae3b28d34fa3dfbbe5879c88d0274a0e6e46423694bb48808d4f7cf2cc8",
     "spm_calculator/equivalence_scale.py": "95c797adca4811b0a2c4202e8471f6cd46fcd259bf46b34da74588ab08b41326",
@@ -1251,8 +1251,8 @@
     }
   },
   "generated_by": "scripts/compare_ce_inkind_bls_shares.py",
-  "generated_on": "2026-12-03",
-  "git_head": "277b5b5796d16b2b498b2b526c65e18e00a7da31",
+  "generated_on": "2026-12-12",
+  "git_head": "3946938168589328ff909161ee89ed7d2d42363f",
   "inputs": {
     "bls_shares_workbook": {
       "path": "spm_calculator/data/current/bls_spm_shares.xlsx",
@@ -17782,6 +17782,106 @@
       "tenure6": "exclude",
       "unit_rule": "member_file"
     },
+    "utility_code_42_counts": {
+      "cutenure_groups": {
+        "owners_and_renters": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "rent_free": [
+          5
+        ],
+        "student_housing": [
+          6
+        ]
+      },
+      "note": "Unweighted counts over the quarters listed, with or without children: FMLI unit-quarters by CUTENURE group, whether or not they hold a utility record, and MTBI utility records (the UTILITY_LEAVES UCCs, telephone aside); a record's code is its utility-section WHATPROP, so code 40 ('Rented sample unit') excludes property numbers that name the current home",
+      "quarters": [
+        "2014Q2",
+        "2014Q3",
+        "2014Q4",
+        "2015Q1",
+        "2015Q2",
+        "2015Q3",
+        "2015Q4",
+        "2016Q1",
+        "2016Q2",
+        "2016Q3",
+        "2016Q4",
+        "2017Q1",
+        "2017Q2",
+        "2017Q3",
+        "2017Q4",
+        "2018Q1",
+        "2018Q2",
+        "2018Q3",
+        "2018Q4",
+        "2019Q1",
+        "2019Q2",
+        "2019Q3",
+        "2019Q4",
+        "2020Q1",
+        "2020Q2",
+        "2020Q3",
+        "2020Q4",
+        "2021Q1",
+        "2021Q2",
+        "2021Q3",
+        "2021Q4",
+        "2022Q1",
+        "2022Q2",
+        "2022Q3",
+        "2022Q4",
+        "2023Q1",
+        "2023Q2",
+        "2023Q3",
+        "2023Q4",
+        "2024Q1",
+        "2024Q2",
+        "2024Q3",
+        "2024Q4",
+        "2025Q1"
+      ],
+      "rent_free_unit_quarters_with_a_utility_record_coded_42": {
+        "a_utility_coded_40": 3,
+        "a_utility_coded_43": 57,
+        "no_utility_coded_43_or_40": 650,
+        "utilities_coded_43_and_40": 0
+      },
+      "unit_quarters": {
+        "all": 242295,
+        "owners_and_renters": 237938,
+        "rent_free": 3528,
+        "student_housing": 829
+      },
+      "unit_quarters_with_a_utility_record_coded_42": {
+        "all": 1526,
+        "owners_and_renters": 816,
+        "rent_free": 710,
+        "student_housing": 0
+      },
+      "unit_quarters_with_utility_records": {
+        "all": 225351,
+        "owners_and_renters": 223056,
+        "rent_free": 2282,
+        "student_housing": 13
+      },
+      "utility_leaves": [
+        "ELCTRC",
+        "NTLGAS",
+        "FULOIL",
+        "OTHFLS",
+        "WATRPS"
+      ],
+      "utility_records_coded_42": {
+        "all": 8502,
+        "owners_and_renters": 4177,
+        "rent_free": 4325,
+        "student_housing": 0
+      }
+    },
     "written_stage_check": {
       "2019": {
         "largest_unit_error_dollars": {
@@ -18132,7 +18232,7 @@
     "The archived replication excludes home internet, and the canonical forecast, nowcast and projections exclude it until the forecast is next rebuilt, which is a separate change",
     "We estimate imputation uncertainty from the implicate spread and sampling uncertainty in ce_replicate_uncertainty_2019_2025.json",
     "The item-level runs read our mapping of CE expenditure-file property codes to the current residence: shelter and utility outlays on a former home (OWNY 200), a vacation home (OWNY 300, or WHATPROP 42 outside rent-free units), another rented unit, a property neither owned nor rented, land or a business property leave, apart from a rent-free unit's own-home codes in the next limitation; the main run counts renters' utilities for the current residence only, a departure from Garner and Munoz (2021, footnote 1), who count them for any property but a rented vacation home; renter_utilities_garner2021 reports that reading, under which renters' utilities stay for any property but a rented vacation home (UCC suffix 4 or WHATPROP 42), while owners' utilities, and rent-free units' former-home and other-rental utilities, leave under either setting",
-    "We assume a rent-free unit's own home carries, besides the codes that mark any unit's current home (WHATPROP 40, for one), either of two more, so its utility-section (UTC) records at WHATPROP 43 (a property neither owned nor rented) and 42 (a rented vacation property) and its repair and maintenance records at CRMPROPI 99 count as its current home; counting 42 departs from that code's CE label and, for utilities, from the CE's titles for the UCCs those records carry (rented vacation); in the 2014Q2-2025Q1 files, 710 of 3,528 rent-free unit-quarters report a utility coded 42, against 816 of owners' and renters' 237,938 (both denominators count unit-quarters with no utility record too); the CE dictionary doesn't say which code a unit that neither owns nor rents gives its own home, and some of its 42 records may be real vacation homes (rent_free_vacation_code_dropped and rent_free_unowned_code_dropped report the alternatives)",
+    "We assume a rent-free unit's own home carries, besides the codes that mark any unit's current home (WHATPROP 40, for one), either of two more, so its utility-section (UTC) records at WHATPROP 43 (a property neither owned nor rented) and 42 (a rented vacation property) and its repair and maintenance records at CRMPROPI 99 count as its current home; counting 42 departs from that code's CE label and, for utilities, from the CE's titles for the UCCs those records carry (rented vacation); in the 2014Q2-2025Q1 files, 710 of 3,528 rent-free unit-quarters report a utility coded 42, against 816 of owners' and renters' 237,938 (both denominators count unit-quarters with no utility record too; item_level.utility_code_42_counts gives these and the other code-42 counts); the CE dictionary doesn't say which code a unit that neither owns nor rents gives its own home, and some of its 42 records may be real vacation homes (rent_free_vacation_code_dropped and rent_free_unowned_code_dropped report the alternatives)",
     "A record whose property code is blank, or whose property number names no owned property, has no property class and keeps its outlay against the property-code rules, though the UCC rules still reach it (renter's insurance is among these records, since the CE dictionary ties a policy's property numbers to POLICYYB 300 and 500 only), and an insurance policy covering several properties takes the class of the most current one it names; both are our assumptions, and unresolved_property_dropped and insurance_least_current report the alternatives",
     "Shelter and utility records from CE sections we read no property code for take no property class; the UCC rules apply to them, and the receipt reports their records and dollars by leaf (shelter_and_utility_records_outside_expn_sections)",
     "The reproduction checks compare sums per unit, so they can't show a UCC our sets miss whose records net to zero in every unit, or one no FMLI summary sums",
@@ -36345,6 +36445,6 @@
     "pandas": "3.0.0",
     "python": "3.14.7"
   },
-  "runtime_seconds": 387,
+  "runtime_seconds": 374,
   "schema_version": 5
 }

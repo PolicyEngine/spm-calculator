@@ -170,7 +170,8 @@ def load_member_roles(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
     Raises:
         ValueError: If a unit has no members, a member's unit is not in
-            ``fmli``, an ``AGE`` is neither blank nor a whole number from 0,
+            ``fmli``, an ``AGE`` is neither blank, ``.`` nor a whole number
+            from 0,
             a ``CU_CODE`` is missing or outside 0-9, a unit lacks
             exactly one reference person, its member count differs from
             ``FAM_SIZE``, or it has more children than ``PERSLT18``.
@@ -189,6 +190,7 @@ def load_member_roles(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
                 usecols=["NEWID", "AGE", "CU_CODE"],
                 dtype=str,
                 low_memory=False,
+                keep_default_na=False,
             )
     age_text = memi["AGE"].astype("string").str.strip()
     for column in ("NEWID", "AGE", "CU_CODE"):

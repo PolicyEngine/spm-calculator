@@ -138,13 +138,12 @@ posted FCSUti index replaces the replication's composite.
 
 ## Rebuilding
 
-Build the receipt from a clean checkout of the commit it will record, with
-an empty bytecode cache so Python compiles the committed source. The
+Build the receipt from a clean checkout of the commit it will record. The
 builder needs the cached CE ZIPs (`intrvw14.zip` through `intrvw24.zip`)
 in `~/.cache/spm-calculator/ce-pumd`:
 
 ```sh
-PYTHONPYCACHEPREFIX="$(mktemp -d)" python -B scripts/build_ce_choice_ratios.py
+python scripts/build_ce_choice_ratios.py
 ```
 
 Then build again the same way from a second, fresh checkout of that
@@ -168,11 +167,62 @@ it parsed), and the SHA-256 of every CE bundle and quarter it read.
 Before it loads any CE data, the builder refuses to write the receipt
 unless those modules and inputs match the commit's bytes and the modules
 it loaded are exactly the ones it hashes. It hashes the cached bundles
-before parsing any and stops if a quarter comes from another file, or if
-the code, the commit or a bundle changes during the run. It writes a new
-file and renames it into place. `--skip-standard-errors` drops the
-replicate runs, which take most of the time; its grid is a diagnostic, so
-the builder refuses to write it to the receipt's path.
+before parsing any, under the names the loader opens, so on a
+case-insensitive file system an entry spelled `INTRVW14.zip` counts as
+the `intrvw14.zip` the loader reads through it. It stops if a quarter
+comes from another file, or if the code, the commit or a bundle changes
+during the run.
+
+Python runs a module's cached bytecode when the cache records the source's
+size and modification second, so an edit that keeps both would leave
+bytecode running in place of the source the receipt hashes. Run as a
+script, as above (any spelling of `python [options] [--] <script>` or
+`python [options] -m scripts.build_ce_choice_ratios` that CPython reads
+the same way), the builder therefore restarts itself under
+`python -B -X pycache_prefix=<new empty directory>` before it loads any
+repository module, so every module compiles from its source. The
+restarted run removes that directory once it has checked that it is
+empty, before it loads numpy or pandas, since `-B` keeps Python from
+writing there, so only a signal in the restart's first fraction of a
+second leaves it behind. A run already under `-B` with an
+empty `PYTHONPYCACHEPREFIX` goes on without restarting. A run started any
+other way, such as through `runpy`, IPython's `%run` or an import that
+calls `main()`, does not restart, since rerunning its command line would
+rerun the program that started it. The builder refuses to write the
+receipt from such a run unless Python could read no bytecode when the
+builder loaded, and no module the receipt hashes, other than the builder,
+had loaded before it: such a module may hold code from bytecode, or from
+before the checkout changed, that the receipt's hashes do not describe.
+
+The builder opens the receipt's directory when it starts, and the
+destination's when that is another, and writes through those handles: a
+new file, with the usual permissions (0644 under the default umask),
+created inside the directory and renamed into place, so renaming the
+directory or changing a link during the run cannot move the write. It
+checks whether the destination names the receipt at the start and, for a
+diagnostic grid, again at the end, both through those handles and by the
+two paths as they resolve then, and a match either way counts, so a link
+changed before the end check can neither move the check away from the
+write nor move the receipt's path onto the diagnostic grid unseen. The end
+check comes before the grid is serialized and renamed into place, and a
+link changed after it can still move the receipt's path onto the grid. Any
+name for the receipt counts as the receipt: its file name spelled in
+another case or another Unicode normalization, a hard link, a symbolic
+link to it, even before it exists, or the place a symbolic link at the
+receipt's path leads, even a dangling one, after up to 40 links in the
+chain of names (unlike the kernel's lookup, the count leaves out links
+inside the directories on the way, and a chain of relative links whose
+joined path outgrows the system's limit stops early). The builder folds
+case and normalization on every file system, but only in the file name
+and, for a link to a place not made yet, in the names of directories that
+do not exist: an existing directory counts by its identity, so on a
+case-sensitive file system a file name that differs from the receipt's
+only in case counts as the receipt, while a directory spelled in another
+case is another directory. Given such a name, the builder writes the
+receipt itself and reports the receipt's path. `--skip-standard-errors`
+drops the replicate runs, which take most of the time; its grid is a
+diagnostic, so the builder refuses to write it to any name for the
+receipt.
 
 The committed-grid tests in `tests/test_ce_choices.py` check the receipt's
 records and structure. The receipt must list every module the builder
@@ -186,11 +236,12 @@ not recompute the ratios, which would need the CE files, so they cannot show
 that the listed code produced the receipt's values; the matching second
 build does that.
 
-These checks catch honest mistakes: uncommitted edits, stale inputs, a
-cache whose files differ from the ones the replication read, the wrong
-checkout or path, and a diagnostic run aimed at the receipt. They do not
-defend against a process that changes files, links or bytecode while the
-build runs, or against links and aliases made at the receipt's path.
+These checks catch honest mistakes: uncommitted edits, stale inputs or
+bytecode, a cache whose files differ from the ones the replication read,
+the wrong checkout or path, another name for the receipt, and a
+diagnostic run aimed at the receipt. They do not defend against a process
+that edits files or links and restores them while the build runs, or that
+changes one between a check and the step it guards.
 
 `tests/test_build_ce_choice_ratios.py` runs the builder on synthetic
 quarters and checks how it assembles the grid: every cell's availability,

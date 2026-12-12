@@ -25,8 +25,12 @@ no CE records. Writing the committed receipt needs every repository module
 it loads, and the CPI, archived-receipt and published-threshold inputs it
 reads, committed byte for byte; the modules and CE bundles unchanged for
 the whole run; and no repository file loaded that the receipt does not
-hash. These guards catch honest mistakes, not a process that edits files
-and restores them during the run.
+hash. So that every module compiles from the source it hashes, the script
+restarts itself under ``python -B`` with an empty bytecode cache before it
+loads any, and only a run that reads no bytecode, and that loaded no hashed
+module before the builder hashed it, writes the receipt. These
+guards catch honest mistakes, not a process that edits files and restores
+them during the run.
 
 Run: uv run --no-sync python scripts/build_ce_choice_ratios.py
 """
@@ -34,19 +38,164 @@ Run: uv run --no-sync python scripts/build_ce_choice_ratios.py
 from __future__ import annotations
 
 import argparse
+import atexit
+import contextlib
 import hashlib
 import json
 import math
 import os
 import platform
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import warnings
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+#: Holds the empty bytecode cache a run made when it restarted itself, for
+#: the restarted run to check and remove.
+FRESH_BYTECODE_CACHE = "SPM_CALCULATOR_CE_CHOICE_RATIOS_PYCACHE"
+
+
+def reads_no_bytecode() -> bool:
+    """Whether every module imported from now on compiles its source.
+
+    Python runs a module's cached bytecode when the cache records the
+    source's size and modification second, so an edit that keeps both
+    leaves bytecode that runs in place of the hashed source. With writing
+    off and an empty cache directory, Python has no bytecode to read.
+    """
+    if not sys.dont_write_bytecode or sys.pycache_prefix is None:
+        return False
+    try:
+        return not os.listdir(sys.pycache_prefix)
+    except OSError:
+        return False
+
+
+def remove_empty_directory(path: str) -> None:
+    """Remove the directory ``path`` if it exists and is empty."""
+    with contextlib.suppress(OSError):
+        os.rmdir(path)
+
+
+#: The interpreter's short options, as CPython's getopt reads them: those in
+#: the second string take a value, the rest of the option or the next word.
+PLAIN_FLAGS, VALUE_FLAGS = "bBdEhiIOPqRsStuvVx?", "cmWX"
+
+
+def started_as_this_script() -> bool:
+    """Whether the interpreter's command line runs this file, with its args.
+
+    Only then does rerunning that command line rerun the builder alone. A
+    host that runs the builder as ``__main__``, such as ``runpy`` or
+    IPython's ``%run``, has a command line of its own, which would rerun
+    the host. The interpreter's options are read left to right, as
+    CPython's getopt reads them; a command line read any other way counts
+    as a host's.
+    """
+    words, at, module = sys.orig_argv[1:], 0, None
+    while at < len(words) and module is None:
+        word = words[at]
+        if word == "--":
+            at += 1
+            break
+        if not word.startswith("-") or word == "-":
+            break
+        at += 1
+        if word.startswith("--"):
+            # The other long options print help and exit.
+            if word != "--check-hash-based-pycs" or at == len(words):
+                return False
+            at += 1
+            continue
+        for place, flag in enumerate(word[1:], start=2):
+            if flag not in PLAIN_FLAGS + VALUE_FLAGS:
+                return False
+            if flag in VALUE_FLAGS:
+                value = word[place:]
+                if not value:
+                    if at == len(words):
+                        return False
+                    value, at = words[at], at + 1
+                if flag == "c":
+                    return False
+                if flag == "m":
+                    # -m ends the interpreter's options.
+                    module = value
+                break
+    spec = globals().get("__spec__")
+    if module is not None:
+        if spec is None or module != spec.name:
+            return False
+    else:
+        if spec is not None or at == len(words) or words[at] == "-":
+            return False
+        try:
+            if not os.path.samefile(words[at], __file__):
+                return False
+        except OSError:
+            return False
+        at += 1
+    return words[at:] == sys.argv[1:]
+
+
+def restart_without_bytecode() -> str | None:
+    """Rerun this script under ``python -B -X pycache_prefix=<empty dir>``.
+
+    Run before any repository module loads; a run that already reads no
+    bytecode goes on as it is. The restarted run stops, instead of
+    restarting again, if Python could still read bytecode; otherwise it
+    goes on and returns the directory, for startup to remove once it has
+    checked it (an exit before then removes it too). A run that its
+    command line did not start, such as one inside another program, goes
+    on as it is too, and only a run that reads no bytecode writes the
+    receipt.
+    """
+    made = os.environ.pop(FRESH_BYTECODE_CACHE, None)
+    if made is not None and made == sys.pycache_prefix:
+        atexit.register(remove_empty_directory, made)
+    if reads_no_bytecode():
+        return made if made == sys.pycache_prefix else None
+    if made is not None:
+        raise SystemExit(
+            "The builder restarted without cached bytecode, but Python can "
+            "still read some; run it under python -B with an empty "
+            "PYTHONPYCACHEPREFIX"
+        )
+    if not started_as_this_script():
+        return None
+    prefix = tempfile.mkdtemp(prefix="build_ce_choice_ratios-pycache-")
+    os.environ[FRESH_BYTECODE_CACHE] = prefix
+    # The first -X pycache_prefix given wins, so this one overrides any
+    # the run was started with, and the PYTHONPYCACHEPREFIX variable.
+    os.execv(
+        sys.executable,
+        [
+            sys.executable,
+            "-B",
+            "-X",
+            f"pycache_prefix={prefix}",
+            *sys.orig_argv[1:],
+        ],
+    )
+
+
+RESTART_CACHE = restart_without_bytecode() if __name__ == "__main__" else None
+# Read before any module loads, numpy and pandas included, so the hashes
+# describe the code that runs, and so a run that might read cached bytecode
+# in place of that code cannot write the receipt.
+STARTUP_READS_NO_BYTECODE = reads_no_bytecode()
+if RESTART_CACHE is not None:
+    # Checked and empty: -B keeps Python from writing there, and a missing
+    # cache holds no bytecode either, so removing it before the imports
+    # leaves nothing behind even if a signal ends the run during them.
+    remove_empty_directory(RESTART_CACHE)
+    atexit.unregister(remove_empty_directory)
 
 import numpy as np
 import pandas as pd
@@ -104,8 +253,30 @@ def code_state() -> tuple[str, dict[str, str], list[str]]:
     return head, hashes, uncommitted
 
 
-# Read before the repository's modules load, so the hashes describe the
-# code that runs.
+def loaded_repository_modules() -> set[str]:
+    """Repository files of the loaded modules, outside any virtualenv.
+
+    A file here that ``CODE_PATHS`` lacks, such as an untracked package
+    shadowing a hashed module, ran without a digest in the receipt.
+    """
+    loaded = set()
+    for module in list(sys.modules.values()):
+        name = getattr(module, "__file__", None)
+        if not name:
+            continue
+        path = Path(name).resolve()
+        if ROOT in path.parents and "site-packages" not in path.parts:
+            loaded.add(path.relative_to(ROOT).as_posix())
+    return loaded
+
+
+# A hashed module a program loaded before the builder may hold other code
+# than the file hashed now, from bytecode or from before the checkout
+# changed, so it stops the receipt.
+STARTUP_PRELOADED = sorted(
+    loaded_repository_modules()
+    & (set(CODE_PATHS) - {"scripts/build_ce_choice_ratios.py"})
+)
 STARTUP_CODE_STATE = code_state()
 
 from scripts.replicate_current_ce import KEEP
@@ -243,55 +414,165 @@ def unavailable_reason(target: int, cell: Cell, result) -> str | None:
     return result.unavailable
 
 
-def is_receipt(directory: int, name: str) -> bool:
-    """Whether ``name`` in the open ``directory`` is the committed receipt.
+#: The most symbolic links :func:`places` follows in one chain of names,
+#: Linux's limit for a lookup.
+MAX_LINKS = 40
 
-    Case-insensitive file systems and hard links give one file several
-    names, so the check folds case and compares file identity too.
+
+def name_key(name: str) -> str:
+    """``name`` with case and Unicode normalization folded.
+
+    Case-insensitive file systems ignore case, and APFS ignores Unicode
+    normalization, so one entry answers to every spelling with this key;
+    the key folds both on every file system.
     """
-    try:
-        here = os.path.samestat(os.fstat(directory), os.stat(OUTPUT.parent))
-    except OSError:
-        here = False
-    if here and name.casefold() == OUTPUT.name.casefold():
-        return True
-    try:
-        return os.path.samestat(
-            os.stat(name, dir_fd=directory), os.stat(OUTPUT)
-        )
-    except OSError:
-        return False
+    return unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFD", name).casefold()
+    )
+
+
+def directory_place(path: str, directory: int | None) -> tuple:
+    """The directory ``path`` names, relative to the open ``directory``.
+
+    An existing directory counts by its identity; a missing one by its
+    nearest existing ancestor's and the keys of the names below it.
+    """
+    below: list[str] = []
+    while True:
+        try:
+            info = os.stat(path or ".", dir_fd=directory)
+        except OSError:
+            parent, part = os.path.split(path)
+            if parent == path:
+                return (path, *below)
+            below.insert(0, name_key(part))
+            path = parent
+        else:
+            return (info.st_dev, info.st_ino, *below)
+
+
+def places(name: str, directory: int | None = None) -> set[tuple]:
+    """Each entry ``name`` leads through, following symbolic links.
+
+    An entry counts by its directory and its name's key, whether or not it
+    exists, and by its own identity when it does, so another spelling, a
+    hard link or a symbolic link, even a dangling one, shares a place with
+    the entry it leads to. It follows up to ``MAX_LINKS`` links in the
+    chain of names, recording the name the last of them leads to, and
+    joins each relative target to the path so far. Unlike the kernel, it
+    does not count links inside the directories on the way toward the
+    limit, and a chain whose joined path outgrows the system's path limit
+    stops early; the receipt's own path holds neither. ``name`` is
+    relative to the open ``directory``, or to the working directory when
+    that is None.
+    """
+    found = set()
+    path = name
+    for _ in range(MAX_LINKS + 1):
+        head, tail = os.path.split(path)
+        found.add(("name", *directory_place(head, directory), name_key(tail)))
+        try:
+            info = os.lstat(path, dir_fd=directory)
+            found.add(("entry", info.st_dev, info.st_ino))
+            if not stat.S_ISLNK(info.st_mode):
+                break
+            path = os.path.join(head, os.readlink(path, dir_fd=directory))
+        except OSError:
+            break
+    return found
+
+
+def is_receipt(
+    directory: int, name: str, receipt_dir: int, path: Path
+) -> bool:
+    """Whether ``name`` in the open ``directory``, which ``path`` names,
+    names the receipt.
+
+    Case- and normalization-insensitive file systems, hard links and
+    symbolic links give the receipt's entry other names. ``name`` names
+    the receipt when it leads through a place the receipt's name leads
+    through, even if the file there does not exist yet: a link to a
+    receipt not yet built, or a dangling link at the receipt's path that
+    leads to ``name``. Each side is looked up two ways, through the
+    directory opened for it, which the write goes through, and by its path
+    as that resolves now, and a match either way counts. So a link changed
+    after the directories opened can neither move the check away from the
+    write nor move the receipt's path onto the output unseen.
+    """
+    output = places(name, directory) | places(str(path))
+    receipt = places(OUTPUT.name, receipt_dir) | places(str(OUTPUT))
+    return not output.isdisjoint(receipt)
+
+
+def open_directory(path: Path, held: contextlib.ExitStack) -> int:
+    """Open the directory ``path`` names, to close when ``held`` closes."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    held.callback(os.close, descriptor)
+    return descriptor
 
 
 def write_in(directory: int, name: str, text: str) -> None:
     """Write ``text`` to ``name`` in the open ``directory``.
 
-    The text goes to a new file, created exclusively there and renamed over
-    ``name``: a link at either name cannot carry the write elsewhere, a
-    failure leaves nothing behind, and working inside the open directory
-    keeps a link made later from moving the write.
+    The text goes to a new file, created exclusively there with the usual
+    permissions (0644 under the default umask) and renamed over ``name``:
+    a link at either name cannot carry the write elsewhere, and a failure
+    leaves nothing behind. Every step names its file relative to the open
+    directory and none uses the working directory, so a link made later
+    or a rename of the directory cannot move the write, and a working
+    directory the builder cannot read does not stop it.
     """
-    previous = os.open(".", os.O_RDONLY)
-    os.fchdir(directory)
-    try:
-        descriptor, staging = tempfile.mkstemp(
-            dir=".", prefix=f".{name}.", suffix=".tmp"
-        )
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    for _ in range(100):
+        # Eight characters, as mkstemp uses, so the staging name is no
+        # longer than mkstemp's would be.
+        staging = f".{name}.{os.urandom(4).hex()}.tmp"
         try:
-            with os.fdopen(descriptor, "w") as handle:
-                handle.write(text)
-            os.replace(staging, name)
-        except BaseException:
-            Path(staging).unlink(missing_ok=True)
-            raise
-    finally:
-        os.fchdir(previous)
-        os.close(previous)
+            descriptor = os.open(staging, flags, 0o666, dir_fd=directory)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError(f"No free staging name for {name}")
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(text)
+        # os.replace takes these though os.supports_dir_fd lists only
+        # os.rename, the name CPython files renameat under.
+        os.replace(staging, name, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(staging, dir_fd=directory)
+        raise
 
 
 def cached_bundle_name(bundle_year: int) -> str:
     """The cache file name ``load_ce_quarter`` opens for a bundle year."""
     return f"intrvw{bundle_year % 100:02d}.zip"
+
+
+def bundle_years(year: int, quarter: int) -> tuple[int, ...]:
+    """The bundle years ``load_ce_quarter`` tries for a quarter, in order.
+
+    A first quarter ships in the previous year's bundle, with the year's
+    own bundle's overlap file as a fallback.
+    """
+    return (year - 1, year) if quarter == 1 else (year,)
+
+
+def file_identity(path) -> tuple[int, int] | None:
+    """The device and inode of the file ``path`` leads to, or None."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
 
 
 def read_input(path: Path) -> tuple[bytes, str]:
@@ -307,23 +588,6 @@ def loaded_threshold_series() -> dict:
     with the hashed bytes ties the digest to the values used.
     """
     return published_thresholds._threshold_data()
-
-
-def loaded_repository_modules() -> set[str]:
-    """Repository files of the loaded modules, outside any virtualenv.
-
-    A file here that ``CODE_PATHS`` lacks, such as an untracked package
-    shadowing a hashed module, ran without a digest in the receipt.
-    """
-    loaded = set()
-    for module in list(sys.modules.values()):
-        name = getattr(module, "__file__", None)
-        if not name:
-            continue
-        path = Path(name).resolve()
-        if ROOT in path.parents and "site-packages" not in path.parts:
-            loaded.add(path.relative_to(ROOT).as_posix())
-    return loaded
 
 
 def module_coverage_gaps() -> list[str]:
@@ -382,23 +646,52 @@ def main() -> None:
     )
     args = parser.parse_args()
     output = OUTPUT if args.output is None else args.output
-    # Open the destination's directory now, creating it if needed, and make
-    # every later check and the write through that handle, so a link made
-    # or changed later cannot move the write.
     output.parent.mkdir(parents=True, exist_ok=True)
-    output_dir = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
-    output_name = output.name
-    committed = is_receipt(output_dir, output_name)
-    if committed:
-        # A link to the receipt names it too; write the receipt itself.
-        os.close(output_dir)
-        output_dir = os.open(OUTPUT.parent, os.O_RDONLY | os.O_DIRECTORY)
-        output_name = OUTPUT.name
-    if args.skip_standard_errors and committed:
-        parser.error(
-            "--skip-standard-errors writes a diagnostic grid; give an "
-            "--output other than the committed receipt"
-        )
+    with contextlib.ExitStack() as held:
+        # Open the destination's directory, made if needed, and the
+        # receipt's now, before any check, and make every later check and
+        # the write through these handles, so a link made or changed later
+        # cannot move the write.
+        receipt_dir = open_directory(OUTPUT.parent, held)
+        if args.output is None:
+            # One open, so a link changed between two opens cannot make
+            # the default destination look like another file.
+            output_dir, committed = receipt_dir, True
+        else:
+            output_dir = open_directory(output.parent, held)
+            committed = is_receipt(
+                output_dir, output.name, receipt_dir, output
+            )
+        if args.skip_standard_errors and committed:
+            parser.error(
+                "--skip-standard-errors writes a diagnostic grid; give an "
+                "--output other than the committed receipt"
+            )
+        if committed:
+            # Another name for the receipt names it too; write the receipt
+            # itself.
+            build_grid(
+                args, OUTPUT, receipt_dir, OUTPUT.name, committed, receipt_dir
+            )
+        else:
+            build_grid(
+                args, output, output_dir, output.name, committed, receipt_dir
+            )
+
+
+def build_grid(
+    args: argparse.Namespace,
+    output: Path,
+    output_dir: int,
+    output_name: str,
+    committed: bool,
+    receipt_dir: int,
+) -> None:
+    """Build the grid and write it to ``output_name`` in ``output_dir``.
+
+    ``output`` is the path the run reports; ``committed`` says whether it
+    writes the receipt, which lives in the open ``receipt_dir``.
+    """
     git_head, code_sha256, uncommitted = STARTUP_CODE_STATE
     if committed and uncommitted:
         raise RuntimeError(
@@ -457,17 +750,40 @@ def main() -> None:
                 "The committed receipt needs the builder to load exactly "
                 "its hashed code: " + ", ".join(gaps)
             )
+        if not STARTUP_READS_NO_BYTECODE:
+            raise RuntimeError(
+                "The committed receipt needs every module compiled from its "
+                "source; run python scripts/build_ce_choice_ratios.py"
+            )
+        if STARTUP_PRELOADED:
+            raise RuntimeError(
+                "The committed receipt needs the builder to load its hashed "
+                "modules after hashing them, but these loaded first: "
+                + ", ".join(STARTUP_PRELOADED)
+                + "; run python scripts/build_ce_choice_ratios.py"
+            )
 
-    # Hash every cached bundle before any quarter is parsed, so the digests
-    # describe the bytes the parse reads, and note the file each cache name
-    # names then, through any link. A quarter must come from the file its
-    # bundle's cache name named at the start, so a link made or changed
-    # later stops the build, and the receipt names bundles by cache name.
+    # Hash every bundle the loader can open before any quarter is parsed,
+    # so the digests describe the bytes the parse reads, and note the file
+    # each cache name names then, through any link. The names are the ones
+    # the loader opens, so on a case-insensitive file system an entry
+    # spelled in another case counts as the file the loader reads through
+    # it. A quarter must come from the file its bundle's cache name named
+    # at the start, so a link made or changed later stops the build, and
+    # the receipt names bundles by cache name.
     cache_dir = args.cache_dir.resolve()
     cached = {}
-    for entry in sorted(cache_dir.glob("*.zip")):
-        target = entry.resolve()
-        cached[entry.name] = (target, sha256(target))
+    for bundle_year in sorted(
+        {
+            year
+            for quarter in coverage_quarters()
+            for year in bundle_years(*quarter)
+        }
+    ):
+        bundle = cached_bundle_name(bundle_year)
+        target = (cache_dir / bundle).resolve()
+        if target.is_file():
+            cached[bundle] = (target, file_identity(target), sha256(target))
     raw, bundles, members = {}, {}, {}
     keep = set(KEEP) | set(REPLICATE_WEIGHTS)
     for quarter in coverage_quarters():
@@ -476,8 +792,11 @@ def main() -> None:
         )
         source = frame.attrs["source"]
         bundle = cached_bundle_name(source["bundle_year"])
-        target, digest = cached.get(bundle, (None, None))
-        if Path(source["bundle_path"]).resolve() != target:
+        target, identity, digest = cached.get(bundle, (None, None, None))
+        if (
+            identity is None
+            or file_identity(source["bundle_path"]) != identity
+        ):
             raise RuntimeError(
                 f"{quarter[0]}Q{quarter[1]} came from "
                 f"{source['bundle_path']}, not from {cache_dir / bundle} as "
@@ -744,17 +1063,20 @@ def main() -> None:
             "The hashed code or HEAD changed during the run; rebuild"
         )
     for bundle, record in bundles.items():
-        target = cached[bundle][0]
-        if (cache_dir / bundle).resolve() != target or sha256(
-            target
-        ) != record["sha256"]:
+        target, identity, _ = cached[bundle]
+        if (
+            file_identity(cache_dir / bundle) != identity
+            or sha256(target) != record["sha256"]
+        ):
             raise RuntimeError(f"CE bundle {bundle} changed during the run")
     if committed and (gaps := module_coverage_gaps()):
         raise RuntimeError(
             "The committed receipt needs the builder to load exactly its "
             "hashed code: " + ", ".join(gaps)
         )
-    if not committed and is_receipt(output_dir, output_name):
+    if not committed and is_receipt(
+        output_dir, output_name, receipt_dir, output
+    ):
         raise RuntimeError(
             f"{output} names the committed receipt now; give another --output"
         )
@@ -828,8 +1150,10 @@ def main() -> None:
     }
     text = json.dumps(document, indent=1, sort_keys=True, allow_nan=False)
     text += "\n"
+    # output names the entry this replaces: the receipt itself when
+    # --output gave another name for it, such as a hard link, which keeps
+    # its old bytes.
     write_in(output_dir, output_name, text)
-    os.close(output_dir)
     print(
         f"Saved {output} sha256="
         f"{hashlib.sha256(text.encode()).hexdigest()} "
