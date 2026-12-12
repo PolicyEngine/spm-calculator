@@ -663,6 +663,9 @@ NOT_PLAIN = [
         "١",
         "Infinity",
         "1e1000000000000000000",
+        Decimal(FINE_FRACTIONS[0]),
+        Decimal(FINE_FRACTIONS[1]),
+        Decimal(2**53),
         Decimal("NaN"),
         Decimal("sNaN"),
         Decimal("Infinity"),
@@ -775,6 +778,7 @@ def test_the_loader_stops_when_its_merge_keys_name_other_units(
     "values",
     [
         [1, 2, 2**53 - 1],
+        [Decimal(4), Decimal("5.000"), Decimal(2**53 - 1)],
         [1.0, 2.0, -3.0],
         ["1", "2", " 3 "],
         ["0042", "\t7", "8 ", "0"],

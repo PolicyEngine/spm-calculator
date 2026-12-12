@@ -83,6 +83,7 @@ from __future__ import annotations
 import re
 import zipfile
 from dataclasses import asdict, dataclass, fields
+from decimal import Decimal
 from typing import Mapping, Optional
 
 import numpy as np
@@ -611,9 +612,9 @@ def whole_ids(
     each text ID is plain digits (see :data:`_NUMERAL`). A bare cast would
     read ``NEWID`` 1.5 as unit 1, and pandas' parser reads the text
     ``1.0000000000000001`` as 1 and ``7728619602461188.0`` as
-    7728619602461187; text in plain digits is read exactly. Other numbers
-    are checked as float64, so a fraction their parser has already rounded
-    away is past seeing.
+    7728619602461187; text in plain digits is read exactly, and so is a
+    :class:`~decimal.Decimal`. Other numbers are checked as float64, so a
+    fraction their parser has already rounded away is past seeing.
     """
     message = (
         f"{what} must be whole numbers under 2**53 in absolute value, "
@@ -630,6 +631,9 @@ def whole_ids(
                 if number is None:
                     raise error(message)
                 ids[position], written[position] = number, True
+            elif isinstance(cell, Decimal) and not _whole_decimal(cell):
+                # A float would round away a fine fraction.
+                raise error(message)
     try:
         parsed = pd.to_numeric(values[~written], errors="raise")
         if pd.api.types.is_complex_dtype(parsed):
@@ -644,6 +648,16 @@ def whole_ids(
         raise error(message)
     ids[~written] = parsed.astype(np.int64)
     return ids
+
+
+def _whole_decimal(cell: Decimal) -> bool:
+    """Whether ``cell`` holds a whole number under 2**53 exactly."""
+    # Ordering a NaN raises, so is_finite comes first.
+    return (
+        cell.is_finite()
+        and -_EXACT_IDS < cell < _EXACT_IDS
+        and cell == cell.to_integral_value()
+    )
 
 
 def _written_id(cell: str) -> int | None:
