@@ -43,44 +43,75 @@ const normalize = (text) =>
 
 const sentences = (text) => normalize(text).split(/(?<=[.?!])\s+(?=[A-Z(])/);
 
-// Every sentence of the lead and the descriptions, word for word. A sentence
-// that states a result is paired with the manuscript sentence that states
-// the same result; every other sentence describes the paper and states no
-// result. Any change to the page's wording fails until someone lists the new
-// sentence here and checks it against the manuscript.
-const SUPPORTED_CLAIMS = new Map([
-  [
-    "Across all 21 tenure-years, our thresholds range from 2.14 percent below BLS's published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.",
-    "Across all 21 tenure-years, our thresholds range from 2.14 percent below BLS's published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.",
-  ],
-  [
-    "With out-of-pocket spending alone, they fall short of BLS's by 4.17 to 7.28 percent.",
-    "With out-of-pocket spending alone, our thresholds fall short of BLS's by 4.17 to 7.28 percent.",
-  ],
-  [
-    "Across 21 tenure-years, our thresholds range from 2.14 percent below the published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.",
-    "Across all 21 tenure-years, our thresholds range from 2.14 percent below BLS's published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.",
-  ],
-]);
+const MAIN_RESULT =
+  "Across all 21 tenure-years, our thresholds range from 2.14 percent below BLS's published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.";
+const OUT_OF_POCKET_RESULT =
+  "With out-of-pocket spending alone, they fall short of BLS's by 4.17 to 7.28 percent.";
+const DESCRIPTION_RESULT =
+  "Across 21 tenure-years, our thresholds range from 2.14 percent below the published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.";
 
-const DESCRIPTIVE_SENTENCES = new Set([
+// The sentences of the lead and of each description, in order and word for
+// word. Any change to a field's wording or order fails until someone updates
+// its list here and checks the new sentence against the manuscript.
+const LEAD_SENTENCES = [
   "From public Consumer Expenditure (CE) Interview files, we rebuild the Supplemental Poverty Measure thresholds that the Bureau of Labor Statistics (BLS) published for 2019 through 2025.",
   "We apply BLS's written food, shelter and utilities definitions to the CE's item-level expenditure records.",
   "We take clothing from the CE's apparel summary, which omits some items BLS's 2021 definitions paper counts as apparel.",
   "Following BLS's methods page, we add home internet and impute the five in-kind benefits BLS adds to spending.",
+  MAIN_RESULT,
+  OUT_OF_POCKET_RESULT,
   "In the paper, we separate what BLS documents from our readings of its documents and our assumptions, and we rerun the thresholds under alternatives to many of those choices.",
   "Earlier revisions of this paper also compared rules for projecting thresholds.",
   "That work now forms a separate paper, in progress.",
   `The manuscript below shows the paper at commit ${PAPER_REVISION}.`,
+];
+const DESCRIPTION_SENTENCES = [
   "How we rebuild the Bureau of Labor Statistics' 2019\u20132025 Supplemental Poverty Measure thresholds from public Consumer Expenditure microdata.",
+  DESCRIPTION_RESULT,
+];
+
+// Each sentence that states a result, paired with the manuscript sentence
+// that states the same result.
+const SUPPORTED_CLAIMS = new Map([
+  [MAIN_RESULT, MAIN_RESULT],
+  [
+    OUT_OF_POCKET_RESULT,
+    "With out-of-pocket spending alone, our thresholds fall short of BLS's by 4.17 to 7.28 percent.",
+  ],
+  [DESCRIPTION_RESULT, MAIN_RESULT],
 ]);
+
+// Every other listed sentence describes the paper and states no result.
+const DESCRIPTIVE_SENTENCES = new Set(
+  [...LEAD_SENTENCES, ...DESCRIPTION_SENTENCES].filter(
+    (sentence) => !SUPPORTED_CLAIMS.has(sentence),
+  ),
+);
 
 // A sentence states a result when it gives a decimal, a dollar amount, or a
 // number with a percent or points unit.
 const RESULT =
-  /\d\.\d|\$\s?\d|\d\s*(?:%|percent\b|percentage points?\b|points?\b)/;
+  /\d\.\d|\$\s?\.?\d|\d\s*(?:%|percent\b|percentage points?\b|points?\b)/;
 const statesResult = (sentence) =>
   RESULT.test(sentence.replaceAll(PAPER_REVISION, ""));
+
+// The only numbers a descriptive sentence may give: the years and the count
+// of benefits the manuscript states, and the revision. Any other digit or
+// count word in a descriptive sentence is a figure the pairs don't check.
+const APPROVED_NUMBERS = [
+  PAPER_REVISION,
+  "2019 through 2025",
+  "2019\u20132025",
+  "BLS's 2021 definitions paper",
+  "the five in-kind benefits",
+];
+const NUMBER_WORDS =
+  /\d+|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen|hundred|thousand|once|twice)\b/gi;
+const unapprovedNumbers = (sentence) =>
+  APPROVED_NUMBERS.reduce(
+    (rest, approved) => rest.replaceAll(approved, ""),
+    sentence,
+  ).match(NUMBER_WORDS) ?? [];
 
 // The sentences of the given texts that neither table lists.
 const unlisted = (texts) =>
@@ -207,18 +238,41 @@ describe("paper wrapper page", () => {
         expect(text, stale).not.toContain(stale);
   });
 
-  it("lists every sentence of the lead and the descriptions, and only those", () => {
+  it("gives the lead and each description exactly their listed sentences, in order", () => {
     render(<PaperPage />);
     const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
-    const texts = [lead.textContent, ...descriptions()];
-    expect(unlisted(texts)).toEqual([]);
-    const onPage = new Set(texts.flatMap(sentences));
-    for (const listed of [...SUPPORTED_CLAIMS.keys(), ...DESCRIPTIVE_SENTENCES])
-      expect(onPage.has(listed), listed).toBe(true);
+    expect(sentences(lead.textContent)).toEqual(LEAD_SENTENCES);
+    expect(descriptions()).toHaveLength(3);
+    for (const description of descriptions())
+      expect(sentences(description)).toEqual(DESCRIPTION_SENTENCES);
     for (const claim of SUPPORTED_CLAIMS.keys())
       expect(statesResult(claim), claim).toBe(true);
-    for (const sentence of DESCRIPTIVE_SENTENCES)
+    for (const sentence of DESCRIPTIVE_SENTENCES) {
       expect(statesResult(sentence), sentence).toBe(false);
+      expect(unapprovedNumbers(sentence), sentence).toEqual([]);
+    }
+  });
+
+  it("fails a description whose listed sentences are dropped, moved or repeated", () => {
+    const [summary, result] = DESCRIPTION_SENTENCES;
+    for (const edited of [
+      summary,
+      `${summary} That work now forms a separate paper, in progress. ${result}`,
+      `${summary} ${OUT_OF_POCKET_RESULT} ${result}`,
+      `${summary} ${result} ${result}`,
+    ])
+      expect(sentences(edited), edited).not.toEqual(DESCRIPTION_SENTENCES);
+  });
+
+  it("flags a figure in a sentence listed as descriptive", () => {
+    for (const [sentence, numbers] of [
+      ["Our thresholds exceed BLS's in 20 of the 21 cells.", ["20", "21"]],
+      ["We rebuild them in 2020 dollars.", ["2020"]],
+      ["We impute the six in-kind benefits.", ["six"]],
+      ["Each costs $.50 more.", ["50"]],
+    ])
+      expect(unapprovedNumbers(sentence), sentence).toEqual(numbers);
+    expect(statesResult("Each costs $.50 more.")).toBe(true);
   });
 
   it("pairs each result with the manuscript sentence behind it", () => {
