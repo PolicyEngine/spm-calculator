@@ -11,7 +11,7 @@ Install the package from
 the documentation is at
 [policyengine-docs.vercel.app/spm-calculator](https://policyengine-docs.vercel.app/spm-calculator/),
 and the companion paper is at
-[spm-threshold-paper.vercel.app](https://spm-threshold-paper.vercel.app/).
+[policyengine.org/us/spm-calculator/paper](https://policyengine.org/us/spm-calculator/paper).
 
 PolicyEngine integrations require coordinated dependency pins; read
 the [migration guide](https://github.com/PolicyEngine/spm-calculator/blob/main/docs/migration.md) before upgrading an existing environment.
@@ -179,7 +179,7 @@ Run it locally from `web` with `bun install --frozen-lockfile` and
   rebuilt from the 2026 CPS ASEC public-use file, and the
   [plan](https://github.com/PolicyEngine/spm-calculator/blob/main/docs/spm-evidence-series.md)
   for comparing PolicyEngine's estimates with them step by step.
-- [Companion paper](https://spm-threshold-paper.vercel.app/): calculating and
-  projecting Supplemental Poverty Measure thresholds.
+- [Companion paper](https://policyengine.org/us/spm-calculator/paper):
+  replicating Supplemental Poverty Measure thresholds from public data.
 
 [MIT license](https://github.com/PolicyEngine/spm-calculator/blob/main/LICENSE).
