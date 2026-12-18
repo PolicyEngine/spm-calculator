@@ -58,11 +58,18 @@ def test_tracked_repository_has_no_stale_pre_repair_markers():
         )
 
 
+def _line_texts(stdout: str) -> list[str]:
+    return [
+        line.partition(":")[2].partition(":")[2].strip()
+        for line in stdout.splitlines()
+    ]
+
+
 def test_each_allowed_line_still_exists():
     """Drop an exemption once the line it covers is gone."""
     for path, text in ALLOWED_LINES:
-        result = _git_grep("-F", "-x", "-e", text, "--", path)
-        assert result.returncode == 0, (
+        result = _git_grep("-F", "-e", text, "--", path)
+        assert text in _line_texts(result.stdout), (
             f"{path} no longer has {text!r}; remove it from ALLOWED_LINES"
         )
 
