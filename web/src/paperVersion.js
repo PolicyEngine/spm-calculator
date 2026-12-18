@@ -6,13 +6,13 @@
 // browser or CDN cannot serve a stale manuscript behind a fresh wrapper.
 // Re-render, re-copy and bump both constants together.
 
-export const PAPER_REVISION = "db25f11";
-export const PAPER_REVISION_DATE = "2026-11-24";
+export const PAPER_REVISION = "72ec9e9";
+export const PAPER_REVISION_DATE = "2026-12-17";
 
 export const PAPER_VERSION = `${PAPER_REVISION}-${PAPER_REVISION_DATE.replaceAll("-", "")}`;
 
 export const PAPER_TITLE =
-  "Calculating and projecting Supplemental Poverty Measure thresholds";
+  "Replicating Supplemental Poverty Measure thresholds from public data";
 export const PAPER_AUTHORS = "Max Ghenis, PolicyEngine";
 export const PAPER_REPO_URL =
   "https://github.com/PolicyEngine/spm-threshold-paper";

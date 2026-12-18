@@ -31,8 +31,8 @@ const allLinks = () => Array.from(document.querySelectorAll("a"));
 describe("paper version constant", () => {
   it("is a single seven-hex-digit revision and date, shared by every reference", () => {
     expect(PAPER_VERSION).toMatch(/^[0-9a-f]{7}-\d{8}$/);
-    expect(PAPER_REVISION).toBe("db25f11");
-    expect(PAPER_REVISION_DATE).toBe("2026-11-24");
+    expect(PAPER_REVISION).toBe("72ec9e9");
+    expect(PAPER_REVISION_DATE).toBe("2026-12-17");
     expect(PAPER_VERSION).toBe(
       `${PAPER_REVISION}-${PAPER_REVISION_DATE.replaceAll("-", "")}`,
     );
@@ -68,52 +68,50 @@ describe("paper wrapper page", () => {
     render(<PaperPage />);
     const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
     for (const claim of [
-      "2.29 percent",
-      "0.51 percent",
-      "1.17 percent",
-      "2.58 percent",
-      "2.27 percent",
-      "2.18 to 7.07 percent",
-      "0.75 to 3.63 percent",
       "2019 through 2025",
+      "21 tenure-years",
+      "2.14 percent below",
+      "1.44 percent above",
+      "mean absolute deviation of 0.80 percent",
+      "4.17 to 7.28 percent",
       PAPER_REVISION,
     ])
       expect(lead).toHaveTextContent(claim);
   });
 
-  it("states the nowcast's figures as mean absolute errors, not bounds", () => {
+  it("drops the projection and nowcast figures earlier revisions reported", () => {
     render(<PaperPage />);
     const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
-    expect(lead).toHaveTextContent(
-      /mean absolute error of 1\.17 percent, against 2\.58 percent for CPI-U adjustment/,
-    );
-    expect(lead).not.toHaveTextContent("within 1.17");
-    expect(lead).not.toHaveTextContent("within 2.58");
-    expect(lead).not.toHaveTextContent(/every tenure and year[^.]*within 2\.8/i);
+    for (const stale of [
+      "2.29 percent",
+      "0.51 percent",
+      "1.17 percent",
+      "2.58 percent",
+      "2.27 percent",
+      "2.18 to 7.07",
+      "0.75 to 3.63",
+      "within 2.8",
+      "nowcast",
+    ])
+      expect(lead).not.toHaveTextContent(stale);
+    for (const description of [metadata.description, metadata.openGraph.description])
+      for (const stale of ["2.29 percent", "0.51 percent", "projection rules"])
+        expect(description).not.toContain(stale);
   });
 
-  it("ties the 2.8 percent bound to the run without home internet or benefits", () => {
+  it("ties every decimal in the lead and the description to the embedded manuscript", () => {
     render(<PaperPage />);
-    const text = screen
-      .getByRole("heading", { level: 1 })
-      .nextElementSibling.textContent.replace(/\s+/g, " ");
-    expect(text).toMatch(
-      /first without the home internet spending and five in-kind benefits that BLS counts\. These thresholds land within 2\.8 percent/,
+    const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
+    const manuscript = readFileSync(join(RENDER_DIR, "index.html"), "utf8")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ");
+    const figures = new Set(
+      [lead.textContent, metadata.description]
+        .join(" ")
+        .match(/\d+\.\d+/g),
     );
-    expect(text).toMatch(
-      /When we add home internet and the benefits, ours exceed BLS's by 2\.18 to 7\.07 percent/,
-    );
-  });
-
-  it("describes the CPI-U comparison as retrospective, from the revised threshold", () => {
-    render(<PaperPage />);
-    const text = screen
-      .getByRole("heading", { level: 1 })
-      .nextElementSibling.textContent.replace(/\s+/g, " ");
-    expect(text).toMatch(
-      /In a retrospective comparison over 2020 to 2025, when we adjust the prior year's revised published threshold by CPI-U/,
-    );
-    expect(text).not.toContain("last published threshold");
+    expect(figures.size).toBeGreaterThan(0);
+    for (const figure of figures) expect(manuscript, figure).toContain(figure);
   });
 
   it("offers the four actions, each at its expected destination", () => {
@@ -204,8 +202,9 @@ describe("paper wrapper page", () => {
       metadata.description,
       metadata.openGraph.description,
     ]) {
-      expect(description).toContain("2.29 percent");
-      expect(description).toContain("0.51 percent");
+      expect(description).toContain("2.14 percent");
+      expect(description).toContain("1.44 percent");
+      expect(description).toContain("0.80 percent");
     }
   });
 });

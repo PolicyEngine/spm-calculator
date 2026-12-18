@@ -11,7 +11,7 @@ import {
 
 const SITE_URL = "https://www.policyengine.org/us/spm-calculator/paper";
 const DESCRIPTION =
-  "The methods paper behind the SPM Threshold Calculator: reconstructing published Supplemental Poverty Measure thresholds from public Consumer Expenditure microdata, and comparing projection rules whose 2020–2025 mean absolute errors range from 2.29 percent for CPI-U adjustment to 0.51 percent for replicated consumption growth.";
+  "How we rebuild the Bureau of Labor Statistics' 2019–2025 Supplemental Poverty Measure thresholds from public Consumer Expenditure microdata. Across 21 tenure-years, our thresholds range from 2.14 percent below the published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.";
 
 export const metadata = {
   title: `${PAPER_TITLE} | PolicyEngine`,
@@ -58,24 +58,24 @@ export default function PaperPage() {
           {PAPER_TITLE}
         </h1>
         <p className="max-w-3xl text-base leading-7 text-muted-foreground">
-          We reconstruct national Supplemental Poverty Measure thresholds from
-          public Consumer Expenditure microdata, first without the home
-          internet spending and five in-kind benefits that BLS counts. These
-          thresholds land within 2.8 percent of BLS's published ones for all
-          three housing tenures in every year from 2019 through 2025. When
-          we add home internet and the benefits, ours exceed BLS's by 2.18
-          to 7.07 percent, and by 0.75 to 3.63 percent under Garner and
-          Munoz's restrictions on shelter, utilities and food. We also
-          compare four rules for projecting thresholds. In a retrospective
-          comparison over 2020 to 2025, when we adjust the prior year's
-          revised published threshold by CPI-U, we obtain a mean absolute
-          error of 2.29 percent across tenures, against 0.51 percent with
-          replicated consumption growth. Our 2025 nowcast, an equal blend of
-          replicated growth and composite-price growth that we committed to
-          before BLS published, had a mean absolute error of 1.17 percent,
-          against 2.58 percent for CPI-U adjustment. It missed most for
-          renters, whose threshold it understated by 2.27 percent. We rendered
-          the manuscript below from commit {PAPER_REVISION}.
+          From public Consumer Expenditure (CE) Interview files, we rebuild
+          the Supplemental Poverty Measure thresholds that the Bureau of Labor
+          Statistics (BLS) published for 2019 through 2025. We apply BLS's
+          written food, shelter and utilities definitions to the CE's
+          item-level expenditure records. We take clothing from the CE's
+          apparel summary, which omits some items BLS's 2021 definitions paper
+          counts as apparel. Following BLS's methods page, we add home
+          internet and impute the five in-kind benefits BLS adds to spending.
+          Across all 21 tenure-years, our thresholds range from 2.14 percent
+          below BLS's published thresholds to 1.44 percent above them, with a
+          mean absolute deviation of 0.80 percent. With out-of-pocket spending
+          alone, they fall short of BLS's by 4.17 to 7.28 percent. In the
+          paper, we separate what BLS documents from our readings of its
+          documents and our assumptions, and we rerun the thresholds under
+          alternatives to many of those choices. Earlier revisions of this
+          paper also compared rules for projecting thresholds. That work now
+          forms a separate paper, in progress. We rendered the manuscript
+          below from commit {PAPER_REVISION}.
         </p>
         <p
           data-testid="paper-revision-pill"
