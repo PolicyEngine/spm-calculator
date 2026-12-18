@@ -35,37 +35,88 @@ const descriptions = () => [
 ];
 
 const normalize = (text) =>
-  text.replaceAll("\u2019", "'").replace(/\s+/g, " ").trim();
+  text
+    .replaceAll("\u2019", "'")
+    .replaceAll("\u2212", "-")
+    .replace(/\s+/g, " ")
+    .trim();
 
 const sentences = (text) => normalize(text).split(/(?<=[.?!])\s+(?=[A-Z(])/);
 
-// The visible text of the embedded manuscript, split into sentences.
-const manuscriptSentences = () => {
-  const decoder = document.createElement("textarea");
-  decoder.innerHTML = readFileSync(join(RENDER_DIR, "index.html"), "utf8")
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<[^>]+>/g, " ");
-  return sentences(decoder.value);
+// Each sentence of the lead or the descriptions that states a figure, word
+// for word, with the manuscript sentence that states the same result. A claim
+// whose figure, sign, unit or direction changes no longer matches its entry,
+// so the test fails until someone pairs the new wording with the manuscript.
+const SUPPORTED_CLAIMS = new Map([
+  [
+    "Across all 21 tenure-years, our thresholds range from 2.14 percent below BLS's published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.",
+    "Across all 21 tenure-years, our thresholds range from 2.14 percent below BLS's published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.",
+  ],
+  [
+    "With out-of-pocket spending alone, they fall short of BLS's by 4.17 to 7.28 percent.",
+    "With out-of-pocket spending alone, our thresholds fall short of BLS's by 4.17 to 7.28 percent.",
+  ],
+  [
+    "Across 21 tenure-years, our thresholds range from 2.14 percent below the published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.",
+    "Across all 21 tenure-years, our thresholds range from 2.14 percent below BLS's published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.",
+  ],
+]);
+
+// A sentence states a figure when a number other than a year or the paper's
+// revision remains in it.
+const statesFigure = (sentence) =>
+  /\d/.test(
+    sentence.replaceAll(PAPER_REVISION, "").replace(/\b(?:19|20)\d{2}\b/g, ""),
+  );
+
+const claimsIn = (texts) => texts.flatMap(sentences).filter(statesFigure);
+
+// The manuscript's prose, one block per paragraph outside tables and
+// navigation, so no sentence runs across a table or into a heading.
+const manuscriptParagraphs = () =>
+  Array.from(
+    new DOMParser()
+      .parseFromString(
+        readFileSync(join(RENDER_DIR, "index.html"), "utf8"),
+        "text/html",
+      )
+      .querySelectorAll("p"),
+  )
+    .filter((paragraph) => !paragraph.closest("table, nav"))
+    .map((paragraph) => normalize(paragraph.textContent));
+
+const NUMBER = /-?\d[\d,]*(?:\.\d+)?/g;
+const UNIT = /\b(?:percentage points?|percent|points?)\b|%/g;
+const DIRECTION =
+  /\b(?:below|above|short|exceed\w*|trail\w*|rise|rises|rose|fall|falls|fell|higher|lower|more|less)\b/g;
+const all = (pattern, text) => text.match(pattern) ?? [];
+
+// True when the words occur within the other list in the same order.
+const inOrder = (words, within) => {
+  let next = 0;
+  for (const word of within) if (word === words[next]) next += 1;
+  return next === words.length;
 };
 
-// A decimal, read as a whole number with its unit and direction, so "2.8"
-// does not match inside "-2.83%" and "2.71" does not match inside
-// "$41,322.71".
-const DECIMAL = /(?<![\d.,])(\d+\.\d+)(?!\d|\.\d)( percent(?: (?:below|above))?)?/g;
-const DIRECTION = /\b(below|above|short|exceeds?|trails?)\b/g;
-const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-// True when one manuscript sentence carries every decimal in the claim, each
-// with the same unit and direction, and every direction word the claim uses.
-const supports = (claim, sentence) =>
-  [...claim.matchAll(DIRECTION)].every(([word]) =>
-    new RegExp(`\\b${word}\\b`).test(sentence),
-  ) &&
-  [...claim.matchAll(DECIMAL)].every(([, figure, unit = ""]) =>
-    new RegExp(
-      `(?<![\\d.,])${escapeRegExp(figure + unit)}(?!\\d|\\.\\d)`,
-    ).test(sentence),
-  );
+// Why a claim and its manuscript sentence do not state the same result, if
+// they do not: the sentence must be one of the manuscript's prose sentences,
+// and the two must give the same numbers with their signs, in order, the
+// same units, and the claim's direction words in the same order.
+const pairProblems = (claim, source, paragraphs) => {
+  const problems = [];
+  if (!paragraphs.some((paragraph) => sentences(paragraph).includes(source)))
+    problems.push("no prose sentence in the manuscript reads this way");
+  if (all(NUMBER, claim).length === 0) problems.push("the claim has no number");
+  for (const [name, pattern] of [
+    ["numbers", NUMBER],
+    ["units", UNIT],
+  ])
+    if (all(pattern, claim).join("|") !== all(pattern, source).join("|"))
+      problems.push(`the ${name} differ`);
+  if (!inOrder(all(DIRECTION, claim), all(DIRECTION, source)))
+    problems.push("the direction words differ");
+  return problems;
+};
 
 describe("paper version constant", () => {
   it("is a single seven-hex-digit revision and date, shared by every reference", () => {
@@ -137,34 +188,89 @@ describe("paper wrapper page", () => {
         expect(text, stale).not.toContain(stale);
   });
 
-  it("ties each sentence with a decimal to a manuscript sentence with the same figures and direction", () => {
+  it("pairs each sentence that states a figure with the manuscript sentence behind it", () => {
     render(<PaperPage />);
     const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
-    const manuscript = manuscriptSentences();
-    const claims = [lead.textContent, ...descriptions()]
-      .flatMap(sentences)
-      .filter((claim) => /\d\.\d/.test(claim));
-    expect(claims.length).toBeGreaterThanOrEqual(3);
+    const claims = claimsIn([lead.textContent, ...descriptions()]);
+    expect(claims).toHaveLength(5);
+    expect(new Set(claims)).toEqual(new Set(SUPPORTED_CLAIMS.keys()));
+    const paragraphs = manuscriptParagraphs();
     for (const claim of claims)
       expect(
-        manuscript.some((sentence) => supports(claim, sentence)),
+        pairProblems(claim, SUPPORTED_CLAIMS.get(claim), paragraphs),
         claim,
-      ).toBe(true);
+      ).toEqual([]);
   });
 
-  it("rejects a figure found only inside a larger number or with another direction", () => {
-    const manuscript = manuscriptSentences();
+  it("flags every reworded figure as a claim the table must pair", () => {
     for (const claim of [
       "Our thresholds land within 2.71 percent of BLS's.",
-      "Our thresholds land within 2.8 percent of BLS's.",
+      "Our thresholds land within 3 percent of BLS's.",
       "Across all 21 tenure-years, our thresholds range from 2.14 percent above BLS's published thresholds to 1.44 percent below them.",
-      "With out-of-pocket spending alone, they fall short of BLS's by 4.18 to 7.28 percent.",
-      "With out-of-pocket spending alone, they exceed BLS's by 4.17 to 7.28 percent.",
+      "With out-of-pocket spending alone, they exceeded BLS's by 4.17 to 7.28 percent.",
+      "With out-of-pocket spending alone, they fall short of BLS's by 4.17 to 7.28 percentage points.",
+      "With out-of-pocket spending alone, they fall short of BLS's by 4.17 percent to 7.28 percent.",
+      "The mean absolute deviation is -0.80 percent.",
+      "Our thresholds differ by 9,999.99 percent.",
+    ]) {
+      expect(claimsIn([claim]), claim).toEqual([claim]);
+      expect(SUPPORTED_CLAIMS.has(claim), claim).toBe(false);
+    }
+    expect(
+      claimsIn([`We rebuild the 2019 through 2025 thresholds at commit ${PAPER_REVISION}.`]),
+    ).toEqual([]);
+  });
+
+  it("rejects a pair whose sentences differ in figure, sign, unit or direction", () => {
+    const paragraphs = manuscriptParagraphs();
+    const [range, outOfPocket] = SUPPORTED_CLAIMS.values();
+    for (const [claim, source] of [
+      [
+        "With out-of-pocket spending alone, they exceeded BLS's by 4.17 to 7.28 percent.",
+        outOfPocket,
+      ],
+      [
+        "With out-of-pocket spending alone, they fall short of BLS's by 4.17 to 7.28 percentage points.",
+        outOfPocket,
+      ],
+      [
+        "With out-of-pocket spending alone, they fall short of BLS's by 4.18 to 7.28 percent.",
+        outOfPocket,
+      ],
+      ["The mean absolute deviation is -0.80 percent.", range],
+      ["Our thresholds differ by 9,999.99 percent.", range],
+      [
+        "Across all 21 tenure-years, our thresholds range from 2.14 percent above BLS's published thresholds to 1.44 percent below them, with a mean absolute deviation of 0.80 percent.",
+        range,
+      ],
+      [
+        "With out-of-pocket spending alone, they fall short of BLS's by 0.65 to 7.28 percent.",
+        "With out-of-pocket spending alone, our thresholds fall short of BLS's by 0.65 to 7.28 percent.",
+      ],
+      [
+        "Our thresholds range from 2.14 percent below BLS's.",
+        "Our thresholds range from 2.14 percent below BLS's.",
+      ],
     ])
+      expect(pairProblems(claim, source, paragraphs), claim).not.toEqual([]);
+  });
+
+  it("reads the manuscript's prose without its tables", () => {
+    const paragraphs = manuscriptParagraphs();
+    expect(paragraphs.length).toBeGreaterThan(40);
+    for (const source of new Set(SUPPORTED_CLAIMS.values()))
       expect(
-        manuscript.some((sentence) => supports(claim, sentence)),
-        claim,
-      ).toBe(false);
+        paragraphs.filter((paragraph) => sentences(paragraph).includes(source)),
+        source,
+      ).not.toHaveLength(0);
+    // The sample-steps table holds this cell; no prose paragraph does.
+    const cell = "-1.35% to -0.20%";
+    expect(
+      readFileSync(join(RENDER_DIR, "index.html"), "utf8").includes(cell),
+    ).toBe(true);
+    expect(paragraphs.some((paragraph) => paragraph.includes(cell))).toBe(
+      false,
+    );
   });
 
   it("offers the four actions, each at its expected destination", () => {

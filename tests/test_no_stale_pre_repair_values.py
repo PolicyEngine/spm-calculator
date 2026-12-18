@@ -14,7 +14,8 @@ BANNED_MARKERS = (
 
 # Exact lines where a banned string is a current figure, not a pre-repair
 # one. The embedded replication paper's table of sample steps reports a
-# range of -1.35 to -0.20 percent for one step.
+# range of -1.35 to -0.20 percent for one step. Each exemption covers one
+# line: a second copy fails test_each_allowed_line_appears_once.
 ALLOWED_LINES = {
     ("web/public/paper/web/index.html", "<td>-1." + "35% to -0.20%</td>"),
 }
@@ -69,13 +70,27 @@ def _line_texts(stdout: str) -> list[str]:
     ]
 
 
-def test_each_allowed_line_still_exists():
-    """Drop an exemption once the line it covers is gone."""
+def _copies(stdout: str, text: str) -> int:
+    return _line_texts(stdout).count(text)
+
+
+def test_each_allowed_line_appears_once():
+    """Drop an exemption once its line is gone; never let it cover two."""
     for path, text in ALLOWED_LINES:
         result = _git_grep("-F", "-e", text, "--", path)
-        assert text in _line_texts(result.stdout), (
-            f"{path} no longer has {text!r}; remove it from ALLOWED_LINES"
+        copies = _copies(result.stdout, text)
+        assert copies == 1, (
+            f"{path} has {copies} copies of {text!r}; each entry in "
+            "ALLOWED_LINES exempts exactly one"
         )
+
+
+def test_copies_counts_every_matching_line():
+    path, text = next(iter(ALLOWED_LINES))
+    one = f"{path}:1319:{text}\n"
+    assert _copies(one, text) == 1
+    assert _copies(one + f"{path}:1326:  {text}\n", text) == 2
+    assert _copies(f"{path}:1319:<td>-0.20%</td>\n", text) == 0
 
 
 def test_unexpected_ignores_only_exact_allowed_lines():
