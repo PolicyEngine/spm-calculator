@@ -28,6 +28,45 @@ const renderedLinks = () =>
 
 const allLinks = () => Array.from(document.querySelectorAll("a"));
 
+const descriptions = () => [
+  metadata.description,
+  metadata.openGraph.description,
+  metadata.twitter.description,
+];
+
+const normalize = (text) =>
+  text.replaceAll("\u2019", "'").replace(/\s+/g, " ").trim();
+
+const sentences = (text) => normalize(text).split(/(?<=[.?!])\s+(?=[A-Z(])/);
+
+// The visible text of the embedded manuscript, split into sentences.
+const manuscriptSentences = () => {
+  const decoder = document.createElement("textarea");
+  decoder.innerHTML = readFileSync(join(RENDER_DIR, "index.html"), "utf8")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]+>/g, " ");
+  return sentences(decoder.value);
+};
+
+// A decimal, read as a whole number with its unit and direction, so "2.8"
+// does not match inside "-2.83%" and "2.71" does not match inside
+// "$41,322.71".
+const DECIMAL = /(?<![\d.,])(\d+\.\d+)(?!\d|\.\d)( percent(?: (?:below|above))?)?/g;
+const DIRECTION = /\b(below|above|short|exceeds?|trails?)\b/g;
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// True when one manuscript sentence carries every decimal in the claim, each
+// with the same unit and direction, and every direction word the claim uses.
+const supports = (claim, sentence) =>
+  [...claim.matchAll(DIRECTION)].every(([word]) =>
+    new RegExp(`\\b${word}\\b`).test(sentence),
+  ) &&
+  [...claim.matchAll(DECIMAL)].every(([, figure, unit = ""]) =>
+    new RegExp(
+      `(?<![\\d.,])${escapeRegExp(figure + unit)}(?!\\d|\\.\\d)`,
+    ).test(sentence),
+  );
+
 describe("paper version constant", () => {
   it("is a single seven-hex-digit revision and date, shared by every reference", () => {
     expect(PAPER_VERSION).toMatch(/^[0-9a-f]{7}-\d{8}$/);
@@ -82,36 +121,50 @@ describe("paper wrapper page", () => {
   it("drops the projection and nowcast figures earlier revisions reported", () => {
     render(<PaperPage />);
     const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
-    for (const stale of [
-      "2.29 percent",
-      "0.51 percent",
-      "1.17 percent",
-      "2.58 percent",
-      "2.27 percent",
-      "2.18 to 7.07",
-      "0.75 to 3.63",
-      "within 2.8",
-      "nowcast",
-    ])
-      expect(lead).not.toHaveTextContent(stale);
-    for (const description of [metadata.description, metadata.openGraph.description])
-      for (const stale of ["2.29 percent", "0.51 percent", "projection rules"])
-        expect(description).not.toContain(stale);
+    for (const text of [lead.textContent, ...descriptions()])
+      for (const stale of [
+        "2.29 percent",
+        "0.51 percent",
+        "1.17 percent",
+        "2.58 percent",
+        "2.27 percent",
+        "2.18 to 7.07",
+        "0.75 to 3.63",
+        "within 2.8",
+        "nowcast",
+        "projection rules",
+      ])
+        expect(text, stale).not.toContain(stale);
   });
 
-  it("ties every decimal in the lead and the description to the embedded manuscript", () => {
+  it("ties each sentence with a decimal to a manuscript sentence with the same figures and direction", () => {
     render(<PaperPage />);
     const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
-    const manuscript = readFileSync(join(RENDER_DIR, "index.html"), "utf8")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/\s+/g, " ");
-    const figures = new Set(
-      [lead.textContent, metadata.description]
-        .join(" ")
-        .match(/\d+\.\d+/g),
-    );
-    expect(figures.size).toBeGreaterThan(0);
-    for (const figure of figures) expect(manuscript, figure).toContain(figure);
+    const manuscript = manuscriptSentences();
+    const claims = [lead.textContent, ...descriptions()]
+      .flatMap(sentences)
+      .filter((claim) => /\d\.\d/.test(claim));
+    expect(claims.length).toBeGreaterThanOrEqual(3);
+    for (const claim of claims)
+      expect(
+        manuscript.some((sentence) => supports(claim, sentence)),
+        claim,
+      ).toBe(true);
+  });
+
+  it("rejects a figure found only inside a larger number or with another direction", () => {
+    const manuscript = manuscriptSentences();
+    for (const claim of [
+      "Our thresholds land within 2.71 percent of BLS's.",
+      "Our thresholds land within 2.8 percent of BLS's.",
+      "Across all 21 tenure-years, our thresholds range from 2.14 percent above BLS's published thresholds to 1.44 percent below them.",
+      "With out-of-pocket spending alone, they fall short of BLS's by 4.18 to 7.28 percent.",
+      "With out-of-pocket spending alone, they exceed BLS's by 4.17 to 7.28 percent.",
+    ])
+      expect(
+        manuscript.some((sentence) => supports(claim, sentence)),
+        claim,
+      ).toBe(false);
   });
 
   it("offers the four actions, each at its expected destination", () => {

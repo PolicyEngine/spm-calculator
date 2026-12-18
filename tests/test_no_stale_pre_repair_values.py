@@ -50,12 +50,16 @@ def _unexpected(stdout: str) -> list[str]:
 
 def test_tracked_repository_has_no_stale_pre_repair_markers():
     """Search every tracked text file, including generated artifacts."""
+    found = {}
     for marker in BANNED_MARKERS:
         result = _git_grep("-E", "-e", _marker_pattern(marker), "--", ".")
-        unexpected = _unexpected(result.stdout)
-        assert not unexpected, (
-            f"Found superseded marker {marker!r}:\n" + "\n".join(unexpected)
-        )
+        if unexpected := _unexpected(result.stdout):
+            found[marker] = unexpected
+    assert not found, "Found superseded markers:\n" + "\n".join(
+        f"{marker!r}: {line}"
+        for marker, lines in found.items()
+        for line in lines
+    )
 
 
 def _line_texts(stdout: str) -> list[str]:

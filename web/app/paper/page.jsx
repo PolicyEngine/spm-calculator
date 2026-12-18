@@ -74,8 +74,8 @@ export default function PaperPage() {
           documents and our assumptions, and we rerun the thresholds under
           alternatives to many of those choices. Earlier revisions of this
           paper also compared rules for projecting thresholds. That work now
-          forms a separate paper, in progress. We rendered the manuscript
-          below from commit {PAPER_REVISION}.
+          forms a separate paper, in progress. The manuscript below shows the
+          paper at commit {PAPER_REVISION}.
         </p>
         <p
           data-testid="paper-revision-pill"
