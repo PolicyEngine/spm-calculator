@@ -11,7 +11,7 @@ Install with `pip install spm-calculator==1.1.0` or
 runs in the browser at
 [policyengine.org/us/spm-calculator](https://policyengine.org/us/spm-calculator),
 and the companion paper is at
-[spm-threshold-paper.vercel.app](https://spm-threshold-paper.vercel.app/).
+[policyengine.org/us/spm-calculator/paper](https://policyengine.org/us/spm-calculator/paper).
 
 Start with the [quickstart](quickstart.md) for Python and CLI examples. The
 [API reference](api.md) describes `SPMForecast`, `SPMUnit`, year-specific area
