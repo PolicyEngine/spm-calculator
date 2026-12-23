@@ -53,7 +53,7 @@ spm-calculator = "spm_calculator.cli:main"
 [project.urls]
 Homepage = "https://policyengine.org/us/spm-calculator"
 Documentation = "https://policyengine-docs.vercel.app/spm-calculator/"
-Paper = "https://spm-threshold-paper.vercel.app/"
+Paper = "https://policyengine.org/us/spm-calculator/paper"
 Repository = "https://github.com/PolicyEngine/spm-calculator"
 Issues = "https://github.com/PolicyEngine/spm-calculator/issues"
 

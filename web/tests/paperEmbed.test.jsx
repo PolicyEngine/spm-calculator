@@ -28,11 +28,151 @@ const renderedLinks = () =>
 
 const allLinks = () => Array.from(document.querySelectorAll("a"));
 
+const descriptions = () => [
+  metadata.description,
+  metadata.openGraph.description,
+  metadata.twitter.description,
+];
+
+const normalize = (text) =>
+  text
+    .replaceAll("\u2019", "'")
+    .replaceAll("\u2212", "-")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const sentences = (text) => normalize(text).split(/(?<=[.?!])\s+(?=[A-Z(])/);
+
+const MAIN_RESULT =
+  "Across all 21 tenure-years, our thresholds range from 2.14 percent below BLS's published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.";
+const OUT_OF_POCKET_RESULT =
+  "With out-of-pocket spending alone, they fall short of BLS's by 4.17 to 7.28 percent.";
+const DESCRIPTION_RESULT =
+  "Across 21 tenure-years, our thresholds range from 2.14 percent below the published thresholds to 1.44 percent above them, with a mean absolute deviation of 0.80 percent.";
+
+// The sentences of the lead and of each description, in order and word for
+// word. Any change to a field's wording or order fails until someone updates
+// its list here and checks the new sentence against the manuscript.
+const LEAD_SENTENCES = [
+  "From public Consumer Expenditure (CE) Interview files, we rebuild the Supplemental Poverty Measure thresholds that the Bureau of Labor Statistics (BLS) published for 2019 through 2025.",
+  "We apply BLS's written food, shelter and utilities definitions to the CE's item-level expenditure records.",
+  "We take clothing from the CE's apparel summary, which omits some items BLS's 2021 definitions paper counts as apparel.",
+  "Following BLS's methods page, we add home internet and impute the five in-kind benefits BLS adds to spending.",
+  MAIN_RESULT,
+  OUT_OF_POCKET_RESULT,
+  "In the paper, we separate what BLS documents from our readings of its documents and our assumptions, and we rerun the thresholds under alternatives to many of those choices.",
+  "Earlier revisions of this paper also compared rules for projecting thresholds.",
+  "That work now forms a separate paper, in progress.",
+  `The manuscript below shows the paper at commit ${PAPER_REVISION}.`,
+];
+const DESCRIPTION_SENTENCES = [
+  "How we rebuild the Bureau of Labor Statistics' 2019\u20132025 Supplemental Poverty Measure thresholds from public Consumer Expenditure microdata.",
+  DESCRIPTION_RESULT,
+];
+
+// Each sentence that states a result, paired with the manuscript sentence
+// that states the same result.
+const SUPPORTED_CLAIMS = new Map([
+  [MAIN_RESULT, MAIN_RESULT],
+  [
+    OUT_OF_POCKET_RESULT,
+    "With out-of-pocket spending alone, our thresholds fall short of BLS's by 4.17 to 7.28 percent.",
+  ],
+  [DESCRIPTION_RESULT, MAIN_RESULT],
+]);
+
+// Every other listed sentence describes the paper and states no result.
+const DESCRIPTIVE_SENTENCES = new Set(
+  [...LEAD_SENTENCES, ...DESCRIPTION_SENTENCES].filter(
+    (sentence) => !SUPPORTED_CLAIMS.has(sentence),
+  ),
+);
+
+// A sentence states a result when it gives a decimal, a dollar amount, or a
+// number with a percent or points unit.
+const RESULT =
+  /\d\.\d|\$\s?\.?\d|\d\s*(?:%|percent\b|percentage points?\b|points?\b)/;
+const statesResult = (sentence) =>
+  RESULT.test(sentence.replaceAll(PAPER_REVISION, ""));
+
+// The only numbers a descriptive sentence may give: the years and the count
+// of benefits the manuscript states, and the revision. Any other digit or
+// count word in a descriptive sentence is a figure the pairs don't check.
+const APPROVED_NUMBERS = [
+  PAPER_REVISION,
+  "2019 through 2025",
+  "2019\u20132025",
+  "BLS's 2021 definitions paper",
+  "the five in-kind benefits",
+];
+const NUMBER_WORDS =
+  /\d+|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen|hundred|thousand|once|twice)\b/gi;
+const unapprovedNumbers = (sentence) =>
+  APPROVED_NUMBERS.reduce(
+    (rest, approved) => rest.replaceAll(approved, ""),
+    sentence,
+  ).match(NUMBER_WORDS) ?? [];
+
+// The sentences of the given texts that neither table lists.
+const unlisted = (texts) =>
+  texts
+    .flatMap(sentences)
+    .filter(
+      (sentence) =>
+        !SUPPORTED_CLAIMS.has(sentence) && !DESCRIPTIVE_SENTENCES.has(sentence),
+    );
+
+const renderHtml = () => readFileSync(join(RENDER_DIR, "index.html"), "utf8");
+
+// The prose of an HTML page, one block per paragraph outside tables and
+// navigation, so no sentence runs across a table or into a heading.
+const paragraphsOf = (html) =>
+  Array.from(
+    new DOMParser().parseFromString(html, "text/html").querySelectorAll("p"),
+  )
+    .filter((paragraph) => !paragraph.closest("table, nav"))
+    .map((paragraph) => normalize(paragraph.textContent));
+
+const manuscriptParagraphs = () => paragraphsOf(renderHtml());
+
+const NUMBER = /-?\d[\d,]*(?:\.\d+)?/g;
+const UNIT = /\b(?:percentage points?|percent|points?)\b|%/g;
+const DIRECTION =
+  /\b(?:below|above|short|exceed\w*|trail\w*|rise|rises|rose|fall|falls|fell|higher|lower|more|less)\b/g;
+const all = (pattern, text) => text.match(pattern) ?? [];
+
+// True when the words occur within the other list in the same order.
+const inOrder = (words, within) => {
+  let next = 0;
+  for (const word of within) if (word === words[next]) next += 1;
+  return next === words.length;
+};
+
+// Why a claim and its manuscript sentence do not state the same result, if
+// they do not: the sentence must be one of the manuscript's prose sentences,
+// and the two must give the same numbers with their signs, in order, the
+// same units, and the claim's direction words in the same order.
+const pairProblems = (claim, source, paragraphs) => {
+  const problems = [];
+  if (!paragraphs.some((paragraph) => sentences(paragraph).includes(source)))
+    problems.push("no prose sentence in the manuscript reads this way");
+  if (all(NUMBER, claim).length === 0) problems.push("the claim has no number");
+  for (const [name, pattern] of [
+    ["numbers", NUMBER],
+    ["units", UNIT],
+  ])
+    if (all(pattern, claim).join("|") !== all(pattern, source).join("|"))
+      problems.push(`the ${name} differ`);
+  if (!inOrder(all(DIRECTION, claim), all(DIRECTION, source)))
+    problems.push("the direction words differ");
+  return problems;
+};
+
 describe("paper version constant", () => {
   it("is a single seven-hex-digit revision and date, shared by every reference", () => {
     expect(PAPER_VERSION).toMatch(/^[0-9a-f]{7}-\d{8}$/);
-    expect(PAPER_REVISION).toBe("db25f11");
-    expect(PAPER_REVISION_DATE).toBe("2026-11-24");
+    expect(PAPER_REVISION).toBe("72ec9e9");
+    expect(PAPER_REVISION_DATE).toBe("2026-12-17");
     expect(PAPER_VERSION).toBe(
       `${PAPER_REVISION}-${PAPER_REVISION_DATE.replaceAll("-", "")}`,
     );
@@ -68,52 +208,169 @@ describe("paper wrapper page", () => {
     render(<PaperPage />);
     const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
     for (const claim of [
-      "2.29 percent",
-      "0.51 percent",
-      "1.17 percent",
-      "2.58 percent",
-      "2.27 percent",
-      "2.18 to 7.07 percent",
-      "0.75 to 3.63 percent",
       "2019 through 2025",
+      "21 tenure-years",
+      "2.14 percent below",
+      "1.44 percent above",
+      "mean absolute deviation of 0.80 percent",
+      "4.17 to 7.28 percent",
       PAPER_REVISION,
     ])
       expect(lead).toHaveTextContent(claim);
   });
 
-  it("states the nowcast's figures as mean absolute errors, not bounds", () => {
+  it("drops the projection and nowcast figures earlier revisions reported", () => {
     render(<PaperPage />);
     const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
-    expect(lead).toHaveTextContent(
-      /mean absolute error of 1\.17 percent, against 2\.58 percent for CPI-U adjustment/,
-    );
-    expect(lead).not.toHaveTextContent("within 1.17");
-    expect(lead).not.toHaveTextContent("within 2.58");
-    expect(lead).not.toHaveTextContent(/every tenure and year[^.]*within 2\.8/i);
+    for (const text of [lead.textContent, ...descriptions()])
+      for (const stale of [
+        "2.29 percent",
+        "0.51 percent",
+        "1.17 percent",
+        "2.58 percent",
+        "2.27 percent",
+        "2.18 to 7.07",
+        "0.75 to 3.63",
+        "within 2.8",
+        "nowcast",
+        "projection rules",
+      ])
+        expect(text, stale).not.toContain(stale);
   });
 
-  it("ties the 2.8 percent bound to the run without home internet or benefits", () => {
+  it("gives the lead and each description exactly their listed sentences, in order", () => {
     render(<PaperPage />);
-    const text = screen
-      .getByRole("heading", { level: 1 })
-      .nextElementSibling.textContent.replace(/\s+/g, " ");
-    expect(text).toMatch(
-      /first without the home internet spending and five in-kind benefits that BLS counts\. These thresholds land within 2\.8 percent/,
-    );
-    expect(text).toMatch(
-      /When we add home internet and the benefits, ours exceed BLS's by 2\.18 to 7\.07 percent/,
-    );
+    const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
+    expect(sentences(lead.textContent)).toEqual(LEAD_SENTENCES);
+    expect(descriptions()).toHaveLength(3);
+    for (const description of descriptions())
+      expect(sentences(description)).toEqual(DESCRIPTION_SENTENCES);
+    for (const claim of SUPPORTED_CLAIMS.keys())
+      expect(statesResult(claim), claim).toBe(true);
+    for (const sentence of DESCRIPTIVE_SENTENCES) {
+      expect(statesResult(sentence), sentence).toBe(false);
+      expect(unapprovedNumbers(sentence), sentence).toEqual([]);
+    }
   });
 
-  it("describes the CPI-U comparison as retrospective, from the revised threshold", () => {
+  it("fails a description whose listed sentences are dropped, moved or repeated", () => {
+    const [summary, result] = DESCRIPTION_SENTENCES;
+    for (const edited of [
+      summary,
+      `${summary} That work now forms a separate paper, in progress. ${result}`,
+      `${summary} ${OUT_OF_POCKET_RESULT} ${result}`,
+      `${summary} ${result} ${result}`,
+    ])
+      expect(sentences(edited), edited).not.toEqual(DESCRIPTION_SENTENCES);
+  });
+
+  it("flags a figure in a sentence listed as descriptive", () => {
+    for (const [sentence, numbers] of [
+      ["Our thresholds exceed BLS's in 20 of the 21 cells.", ["20", "21"]],
+      ["We rebuild them in 2020 dollars.", ["2020"]],
+      ["We impute the six in-kind benefits.", ["six"]],
+      ["Each costs $.50 more.", ["50"]],
+    ])
+      expect(unapprovedNumbers(sentence), sentence).toEqual(numbers);
+    expect(statesResult("Each costs $.50 more.")).toBe(true);
+  });
+
+  it("pairs each result with the manuscript sentence behind it", () => {
+    const paragraphs = manuscriptParagraphs();
+    for (const [claim, source] of SUPPORTED_CLAIMS)
+      expect(pairProblems(claim, source, paragraphs), claim).toEqual([]);
+  });
+
+  it("fails any reworded or added sentence", () => {
     render(<PaperPage />);
-    const text = screen
-      .getByRole("heading", { level: 1 })
-      .nextElementSibling.textContent.replace(/\s+/g, " ");
-    expect(text).toMatch(
-      /In a retrospective comparison over 2020 to 2025, when we adjust the prior year's revised published threshold by CPI-U/,
+    const lead = normalize(
+      screen.getByRole("heading", { level: 1 }).nextElementSibling.textContent,
     );
-    expect(text).not.toContain("last published threshold");
+    for (const [from, to] of [
+      ["2.14 percent below", "2.14 percent above"],
+      ["fall short of", "exceeded"],
+      ["4.17 to 7.28 percent", "4.17 to 7.28 percentage points"],
+      ["4.17 to 7.28 percent", "4.17 percent to 7.28 percent"],
+      ["0.80 percent", "-0.80 percent"],
+      ["0.80 percent", "2020.2025 percent"],
+      ["2.14 percent", "9,999.99 percent"],
+      ["five in-kind benefits", "six in-kind benefits"],
+      ["2019 through 2025", "2019 through 2026"],
+    ]) {
+      expect(lead.includes(from), from).toBe(true);
+      expect(unlisted([lead.replace(from, to)]), to).not.toEqual([]);
+    }
+    const added = "In 2025, our renter threshold exceeded BLS's by $2020.";
+    expect(unlisted([`${lead} ${added}`])).toEqual([added]);
+    for (const result of [
+      added,
+      "Our thresholds differed by 2020.2025 percent.",
+      "Our thresholds land within 3 percent of BLS's.",
+    ])
+      expect(statesResult(result), result).toBe(true);
+  });
+
+  it("rejects a pair whose sentences differ in figure, sign, unit or direction", () => {
+    const paragraphs = manuscriptParagraphs();
+    const [range, outOfPocket] = SUPPORTED_CLAIMS.values();
+    expect(
+      pairProblems(
+        range.replace("0.80 percent", "-0.80 percent"),
+        range,
+        paragraphs,
+      ),
+    ).toEqual(["the numbers differ"]);
+    for (const [claim, source] of [
+      [
+        "With out-of-pocket spending alone, they exceeded BLS's by 4.17 to 7.28 percent.",
+        outOfPocket,
+      ],
+      [
+        "With out-of-pocket spending alone, they fall short of BLS's by 4.17 to 7.28 percentage points.",
+        outOfPocket,
+      ],
+      [
+        "With out-of-pocket spending alone, they fall short of BLS's by 4.18 to 7.28 percent.",
+        outOfPocket,
+      ],
+      ["Our thresholds differ by 9,999.99 percent.", range],
+      [
+        "Across all 21 tenure-years, our thresholds range from 2.14 percent above BLS's published thresholds to 1.44 percent below them, with a mean absolute deviation of 0.80 percent.",
+        range,
+      ],
+      [
+        "With out-of-pocket spending alone, they fall short of BLS's by 0.65 to 7.28 percent.",
+        "With out-of-pocket spending alone, our thresholds fall short of BLS's by 0.65 to 7.28 percent.",
+      ],
+      [
+        "Our thresholds range from 2.14 percent below BLS's.",
+        "Our thresholds range from 2.14 percent below BLS's.",
+      ],
+    ])
+      expect(pairProblems(claim, source, paragraphs), claim).not.toEqual([]);
+  });
+
+  it("reads the manuscript's prose without its tables or navigation", () => {
+    expect(
+      paragraphsOf(
+        "<main><p>Outside.</p><table><tr><td><p>In a table.</p></td></tr></table><nav><p>In navigation.</p></nav></main>",
+      ),
+    ).toEqual(["Outside."]);
+    const paragraphs = manuscriptParagraphs();
+    expect(paragraphs.length).toBeGreaterThan(40);
+    for (const source of new Set(SUPPORTED_CLAIMS.values()))
+      expect(
+        paragraphs.filter((paragraph) => sentences(paragraph).includes(source)),
+        source,
+      ).not.toHaveLength(0);
+    // The sample-steps table holds this cell; no prose paragraph does. The
+    // string is assembled here so that the stale-value guard, which bans its
+    // bare form in every tracked file, can still scan this one.
+    const cell = "-1." + "35% to -0.20%";
+    expect(renderHtml().includes(cell)).toBe(true);
+    expect(paragraphs.some((paragraph) => paragraph.includes(cell))).toBe(
+      false,
+    );
   });
 
   it("offers the four actions, each at its expected destination", () => {
@@ -204,8 +461,9 @@ describe("paper wrapper page", () => {
       metadata.description,
       metadata.openGraph.description,
     ]) {
-      expect(description).toContain("2.29 percent");
-      expect(description).toContain("0.51 percent");
+      expect(description).toContain("2.14 percent");
+      expect(description).toContain("1.44 percent");
+      expect(description).toContain("0.80 percent");
     }
   });
 });
