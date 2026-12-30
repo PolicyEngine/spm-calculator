@@ -2749,3 +2749,61 @@ def test_uncertainty_receipt_holds_the_item_level_runs():
         "spm_calculator/ce_item_sample.py",
     ):
         assert path in receipt["code_sha256"]
+
+
+def test_whole_ids_reject_fractional_bytes():
+    with pytest.raises(ValueError, match="NEWID"):
+        items.whole_ids(pd.Series([b"1.0000000000000001"]), "NEWID")
+
+
+def test_whole_ids_check_arrow_decimals_exactly():
+    pa = pytest.importorskip("pyarrow")
+    dtype = pd.ArrowDtype(pa.decimal128(18, 16))
+    values = pd.Series([Decimal("1.0000000000000001")], dtype=dtype)
+    with pytest.raises(ValueError, match="NEWID"):
+        items.whole_ids(values, "NEWID")
+
+
+@pytest.mark.parametrize("column", ["QYEAR", "NEWID", "SEQNO", "ALCNO"])
+@pytest.mark.parametrize("token", ["bad", "1.0000000000000001"])
+def test_expn_rejects_broken_keys(tmp_path, column, token):
+    tables = expn_tables()
+    utc = tables["utc"]
+    utc[column] = utc[column].astype(str)
+    utc.loc[0, column] = token
+    hand_bundle(tmp_path, expn=tables)
+    with zipfile.ZipFile(tmp_path / "intrvw19.zip") as archive:
+        with pytest.raises(ValueError, match=column):
+            items.expn_classes(archive, 2019, 2019, 3)
+
+
+@pytest.mark.parametrize(
+    "column, token",
+    [
+        ("NEWID", "1.0000000000000001"),
+        ("NEWID", "7728619602461188.0"),
+        ("PROPTXCQ", "NULL"),
+        ("PROPTXCQ", "NA"),
+    ],
+)
+def test_bundle_rejects_broken_fmli_tokens(tmp_path, column, token):
+    from spm_calculator.ce_threshold import load_ce_quarter
+
+    fmli = hand_fmli().astype({column: object})
+    fmli.loc[0 if column == "NEWID" else 2, column] = token
+    hand_bundle(tmp_path, fmli=fmli)
+    with pytest.raises(ValueError, match=column):
+        frame = load_ce_quarter(2019, 3, tmp_path, allow_download=False)
+        load_detailed_items(frame)
+
+
+@pytest.mark.parametrize("missing", ["", " ", "."])
+def test_expn_keeps_historical_missing_keys(tmp_path, missing):
+    tables = expn_tables()
+    utc = tables["utc"]
+    extra = utc.iloc[:1].assign(ALCNO=missing)
+    tables["utc"] = pd.concat([utc, extra], ignore_index=True)
+    hand_bundle(tmp_path, expn=tables)
+    with zipfile.ZipFile(tmp_path / "intrvw19.zip") as archive:
+        classes, _ = items.expn_classes(archive, 2019, 2019, 3)
+    assert len(classes["UTC"]) == len(utc)

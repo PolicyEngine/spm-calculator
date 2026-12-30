@@ -434,3 +434,12 @@ def test_replicates_select_the_sample_through_the_hook():
     )
     run = prepare_item_out_of_pocket(frame, 2023, cpi_series=flat_cpi())
     assert all(r == run.result["thresholds"] for r in main.without)
+
+
+@pytest.mark.parametrize("side", ["fmli", "memi"])
+def test_member_roles_reject_fractional_units(tmp_path, side):
+    fmli, memi = roles_fixture()
+    frame = fmli if side == "fmli" else memi
+    frame["NEWID"] = frame["NEWID"].astype(str).replace("1", "1.5")
+    with pytest.raises(ValueError, match="NEWID"):
+        load_member_roles(memi_bundle(tmp_path, fmli, memi))

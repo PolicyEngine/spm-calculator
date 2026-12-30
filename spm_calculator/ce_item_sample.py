@@ -49,7 +49,12 @@ import numpy as np
 import pandas as pd
 
 from spm_calculator.ce_bls_shares import TENURES
-from spm_calculator.ce_detailed_items import REPORT_COLUMNS, ItemSteps
+from spm_calculator.ce_detailed_items import (
+    REPORT_COLUMNS,
+    ItemSteps,
+    check_fmli_tokens,
+    whole_ids,
+)
 from spm_calculator.ce_inkind_stage import (
     OMITTED_APPROXIMATION,
     OutOfPocketRun,
@@ -184,6 +189,7 @@ def load_member_roles(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         )
     target = memi_member(member)
     with zipfile.ZipFile(bundle) as archive:
+        check_fmli_tokens(archive, member, set())
         with archive.open(target) as handle:
             memi = pd.read_csv(
                 handle,
@@ -193,23 +199,21 @@ def load_member_roles(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
                 keep_default_na=False,
             )
     age_text = memi["AGE"].astype("string").str.strip()
-    for column in ("NEWID", "AGE", "CU_CODE"):
+    for column in ("AGE", "CU_CODE"):
         memi[column] = pd.to_numeric(memi[column], errors="coerce")
     age = memi["AGE"]
     blank = age_text.isna() | age_text.isin(["", "."])
     whole = np.isfinite(age) & (age >= 0) & (age == np.floor(age))
     if not (blank | whole).all():
         raise ValueError(f"{target}: AGE must be blank or a whole number")
-    if memi["NEWID"].isna().any():
-        raise ValueError(f"{target}: a member lacks its NEWID")
+    unit = whole_ids(memi["NEWID"], f"{target}: NEWIDs")
     role = memi["CU_CODE"]
     if role.isna().any() or not role.isin(range(10)).all():
         raise ValueError(f"{target}: CU_CODE must lie in 0-9")
-    newids = pd.to_numeric(fmli["NEWID"], errors="raise").astype(np.int64)
+    newids = pd.Index(whole_ids(fmli["NEWID"], f"{member}: NEWIDs"))
     if not newids.is_unique:
         raise ValueError(f"{member}: NEWID repeats")
-    unit = memi["NEWID"].astype(np.int64)
-    stray = pd.Index(unit.unique()).difference(pd.Index(newids))
+    stray = pd.Index(unit).difference(newids)
     if len(stray):
         raise ValueError(f"{target}: {len(stray)} units are not in {member}")
     child = (memi["AGE"] < 18) & ~role.isin(ADULT_ROLES)
@@ -219,7 +223,7 @@ def load_member_roles(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             "children": child.astype(int),
             "heads": (role == 1).astype(int),
         }
-    ).groupby(unit.to_numpy())
+    ).groupby(unit)
     counts = grouped.sum().reindex(newids.to_numpy())
     if counts["members"].isna().any():
         raise ValueError(f"{target}: some units have no members")

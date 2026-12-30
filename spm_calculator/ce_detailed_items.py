@@ -570,8 +570,7 @@ class ItemSteps:
 def numeric_keys(frame: pd.DataFrame, columns) -> pd.DataFrame:
     """``columns`` as numbers, unparseable entries (such as '.') missing.
 
-    MTBI and EXPN files share this coercion, since the 2014-2016 bundles
-    store some keys as text.
+    The 2014-2016 MTBI files store some keys as text.
     """
     out = frame.copy()
     for column in columns:
@@ -613,8 +612,8 @@ def whole_ids(
     read ``NEWID`` 1.5 as unit 1, and pandas' parser reads the text
     ``1.0000000000000001`` as 1 and ``7728619602461188.0`` as
     7728619602461187; text in plain digits is read exactly, and so is a
-    :class:`~decimal.Decimal`. Other numbers are checked as float64, so a
-    fraction their parser has already rounded away is past seeing.
+    :class:`~decimal.Decimal`. Only integers and real floats may otherwise
+    supply IDs.
     """
     message = (
         f"{what} must be whole numbers under 2**53 in absolute value, "
@@ -624,23 +623,31 @@ def whole_ids(
         raise error(message)
     ids = np.zeros(len(values), dtype=np.int64)
     written = np.zeros(len(values), dtype=bool)
-    if not pd.api.types.is_numeric_dtype(values):
+    if not pd.api.types.is_integer_dtype(values):
         for position, cell in enumerate(values):
             if isinstance(cell, str):
                 number = _written_id(cell)
                 if number is None:
                     raise error(message)
                 ids[position], written[position] = number, True
-            elif isinstance(cell, Decimal) and not _whole_decimal(cell):
-                # A float would round away a fine fraction.
+            elif isinstance(cell, Decimal):
+                if not _whole_decimal(cell):
+                    raise error(message)
+                ids[position], written[position] = int(cell), True
+            elif isinstance(cell, (float, np.floating)):
+                if not np.isfinite(cell) or cell != np.floor(cell):
+                    raise error(message)
+            elif not isinstance(cell, (int, np.integer)):
                 raise error(message)
+    if written.all():
+        return ids
     try:
         parsed = pd.to_numeric(values[~written], errors="raise")
         if pd.api.types.is_complex_dtype(parsed):
             raise TypeError("complex unit IDs")
         parsed = parsed.to_numpy(dtype=float, na_value=np.nan)
     except (TypeError, ValueError, ArithmeticError) as cause:
-        # ArithmeticError: a Decimal sNaN, or an int too large for a float.
+        # ArithmeticError includes an int too large for a float.
         raise error(message) from cause
     # NaN fails the first test and an infinity the second.
     whole = (np.floor(parsed) == parsed) & (np.abs(parsed) < _EXACT_IDS)
@@ -832,7 +839,8 @@ def expn_classes(
     row's ``WHATPROP`` code (40-43), missing for a property number or a
     blank, so code 40 stays apart from a property number that names the
     current home. Only rows with ``QYEAR`` equal to the collection quarter
-    count.
+    count. Keys must be plain digits or a historical missing marker
+    (blank or dot), even on rows outside the collection quarter.
     """
     yy = f"{int(bundle_year) % 100:02d}"
     qyear = int(year) * 10 + int(quarter)
@@ -843,7 +851,13 @@ def expn_classes(
             table = pd.read_csv(
                 handle, dtype=str, low_memory=False, keep_default_na=False
             )
-        table = numeric_keys(table, ["QYEAR", *_KEYS])
+        for column in ("QYEAR", *_KEYS):
+            cells = table[column]
+            # Historical missing keys identify no record. Validate every
+            # other token before filtering by quarter or dropping rows.
+            present = ~cells.str.strip().isin(["", "."])
+            ids = whole_ids(cells[present], f"{name}: {column}")
+            table[column] = pd.Series(ids, index=cells.index[present])
         return table.loc[table["QYEAR"] == qyear]
 
     opb = read("opb")
@@ -939,10 +953,8 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     190904, so the main food rule, which starts at 2024Q2, covers them only
     if each unit's 790240 is 80 percent of its 790210; the check records
     the largest gap and stops beyond the tolerance. Summaries read as
-    :func:`_summary_amount` reads them: a blank is zero, and so is a
-    pandas missing-value spelling such as ``NA``, since
-    :func:`~spm_calculator.ce_threshold.load_ce_quarter` reads FMLI with
-    pandas' default missing-value list.
+    :func:`_summary_amount` reads them: a blank is zero. The original
+    CSV tokens are checked before accepting pandas' missing values.
 
     Returns:
         The records (``ce_year``, ``ce_quarter``, ``NEWID``, ``UCC``,
@@ -960,8 +972,8 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
     Raises:
         ValueError: On a missing source, a quarter outside :data:`COVERAGE`, an
-            FMLI or record ``NEWID`` that :func:`whole_ids` refuses (FMLI's as
-            read, a record's as the file writes it) or that reads as another
+            FMLI or record ``NEWID`` that :func:`whole_ids` refuses in the
+            file or supplied frame or that reads as another
             unit as a number, a repeated ``NEWID``, a
             record for a unit not in ``fmli``, a nonfinite cost, summary text
             that is neither a number nor blank (``True`` and ``False``
@@ -994,6 +1006,12 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         raise ValueError(f"{member}: NEWID repeats")
     leaf_of = {ucc: leaf for leaf, uccs in table.items() for ucc in uccs}
     with zipfile.ZipFile(bundle) as archive:
+        summaries = {*table, *COMPOSITES, *MEMOS, "APPAR"}
+        if (year, quarter) < APPAREL_BREAK:
+            summaries.add("OTHAPL")
+        check_fmli_tokens(
+            archive, member, {col for name in summaries for col in pair(name)}
+        )
         target = mtbi_member(member)
         with archive.open(target) as handle:
             mtbi = pd.read_csv(
@@ -1188,16 +1206,29 @@ def load_detailed_items(fmli: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return records, check
 
 
+def check_fmli_tokens(
+    archive: zipfile.ZipFile, member: str, summaries: set[str]
+) -> None:
+    """Check IDs before float inference and summaries before NA inference."""
+    columns = {"NEWID", *summaries}
+    with archive.open(member) as handle:
+        raw = pd.read_csv(
+            handle,
+            usecols=columns.__contains__,
+            dtype=str,
+            keep_default_na=False,
+        )
+    whole_ids(raw["NEWID"], f"{member}: NEWIDs")
+    for column in raw.columns:
+        if column in summaries:
+            _summary_amount(raw, column, member)
+
+
 def _summary_amount(fmli: pd.DataFrame, column: str, member: str) -> pd.Series:
     """An FMLI summary column as numbers, a blank cell as zero.
 
     Any other text stops the loader, ``True`` and ``False`` among it,
-    though pandas reads those as booleans. FMLI comes from
-    :func:`spm_calculator.ce_threshold.load_ce_quarter`, which reads it
-    with pandas' default missing-value list and feeds every receipt, so we
-    leave it as it is: ``NA``, ``NULL`` and pandas' other missing-value
-    spellings arrive as blanks and read as zero. In the 2014Q2-2025Q1
-    files every summary cell these checks read is a number.
+    though pandas reads those as booleans.
     """
     message = f"{member}: {column} must contain numeric values or blanks"
     if _holds_booleans(fmli[column]):

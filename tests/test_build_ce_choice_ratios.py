@@ -1813,3 +1813,29 @@ def test_a_program_that_runs_the_builder_is_not_restarted(tmp_path):
     assert done.stdout.count("host started") == 1, done.stdout
     assert "usage:" in plain(done.stdout)
     assert not list(scratch.iterdir())
+
+
+def test_receipt_moves_during_serialization(tmp_path, monkeypatch):
+    first, second, receipts = two_receipt_directories(tmp_path, monkeypatch)
+    output = second / builder.OUTPUT.name
+    output.unlink()
+    dumps = builder.json.dumps
+
+    def retarget(document, **kwargs):
+        text = dumps(document, **kwargs)
+        if kwargs.get("allow_nan") is False:
+            receipts.unlink()
+            receipts.symlink_to(second)
+        return text
+
+    monkeypatch.setattr(builder.json, "dumps", retarget)
+    with pytest.raises(RuntimeError, match="names the committed receipt now"):
+        build(
+            tmp_path,
+            [BASELINE],
+            argv=["--skip-standard-errors"],
+            output=output,
+        )
+    assert not output.exists()
+    assert not list(second.glob(".*.tmp"))
+    assert (first / builder.OUTPUT.name).read_text() == "{}"

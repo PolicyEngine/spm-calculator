@@ -53,6 +53,7 @@ import time
 import unicodedata
 import warnings
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -495,9 +496,8 @@ def is_receipt(
     receipt not yet built, or a dangling link at the receipt's path that
     leads to ``name``. Each side is looked up two ways, through the
     directory opened for it, which the write goes through, and by its path
-    as that resolves now, and a match either way counts. So a link changed
-    after the directories opened can neither move the check away from the
-    write nor move the receipt's path onto the output unseen.
+    as that resolves now, and a match either way counts. A link can still
+    redirect the receipt's path between this check and replacement.
     """
     output = places(name, directory) | places(str(path))
     receipt = places(OUTPUT.name, receipt_dir) | places(str(OUTPUT))
@@ -511,7 +511,13 @@ def open_directory(path: Path, held: contextlib.ExitStack) -> int:
     return descriptor
 
 
-def write_in(directory: int, name: str, text: str) -> None:
+def write_in(
+    directory: int,
+    name: str,
+    text: str,
+    *,
+    before_replace: Callable[[], None] | None = None,
+) -> None:
     """Write ``text`` to ``name`` in the open ``directory``.
 
     The text goes to a new file, created exclusively there with the usual
@@ -543,6 +549,8 @@ def write_in(directory: int, name: str, text: str) -> None:
     try:
         with os.fdopen(descriptor, "w") as handle:
             handle.write(text)
+        if before_replace is not None:
+            before_replace()
         # os.replace takes these though os.supports_dir_fd lists only
         # os.rename, the name CPython files renameat under.
         os.replace(staging, name, src_dir_fd=directory, dst_dir_fd=directory)
@@ -1074,12 +1082,6 @@ def build_grid(
             "The committed receipt needs the builder to load exactly its "
             "hashed code: " + ", ".join(gaps)
         )
-    if not committed and is_receipt(
-        output_dir, output_name, receipt_dir, output
-    ):
-        raise RuntimeError(
-            f"{output} names the committed receipt now; give another --output"
-        )
     document = {
         "schema_version": 1,
         "generated_by": "scripts/build_ce_choice_ratios.py",
@@ -1150,10 +1152,22 @@ def build_grid(
     }
     text = json.dumps(document, indent=1, sort_keys=True, allow_nan=False)
     text += "\n"
+
+    def check_destination() -> None:
+        if is_receipt(output_dir, output_name, receipt_dir, output):
+            raise RuntimeError(
+                f"{output} names the committed receipt now; give another --output"
+            )
+
     # output names the entry this replaces: the receipt itself when
     # --output gave another name for it, such as a hard link, which keeps
     # its old bytes.
-    write_in(output_dir, output_name, text)
+    write_in(
+        output_dir,
+        output_name,
+        text,
+        before_replace=None if committed else check_destination,
+    )
     print(
         f"Saved {output} sha256="
         f"{hashlib.sha256(text.encode()).hexdigest()} "

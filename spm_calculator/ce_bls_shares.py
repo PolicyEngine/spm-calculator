@@ -843,17 +843,29 @@ def read_home_equity(
     if len(collection) != 1:
         raise ValueError(f"{member}: expected one collection quarter")
     year, quarter = (int(v) for v in collection.iloc[0])
+    # The detailed-item module itself imports the BLS definitions above.
+    from spm_calculator.ce_detailed_items import (
+        _summary_amount,
+        check_fmli_tokens,
+        whole_ids,
+    )
+
     target = mtbi_member(member)
     with zipfile.ZipFile(bundle) as archive:
+        summaries = {
+            c for pair, _, _ in MORTGAGE_SUMMARIES.values() for c in pair
+        }
+        check_fmli_tokens(archive, member, summaries)
         if target not in archive.namelist():
             raise FileNotFoundError(f"{target} not found in {bundle}")
         with archive.open(target) as handle:
             mtbi = pd.read_csv(
                 handle,
                 usecols=["NEWID", "UCC", "COST", "REF_YR", "REF_MO"],
+                dtype=str,
                 low_memory=False,
             )
-    newids = fmli["NEWID"]
+    newids = pd.Index(whole_ids(fmli["NEWID"], f"{member}: NEWIDs"))
     if not newids.is_unique:
         raise ValueError(f"{member}: NEWID repeats")
     wanted = sorted(
@@ -883,7 +895,8 @@ def read_home_equity(
         raise ValueError(f"{target}: REF_MO must be a whole number")
     if ((ref_month < 1) | (ref_month > 12)).any():
         raise ValueError(f"{target}: REF_MO must be from 1 to 12")
-    unknown = pd.Index(rows["NEWID"]).difference(pd.Index(newids))
+    unit = whole_ids(rows["NEWID"], f"{target}: NEWIDs")
+    unknown = pd.Index(unit).difference(newids)
     if len(unknown):
         raise ValueError(
             f"{target}: {len(unknown)} NEWIDs with mortgage records are not "
@@ -899,7 +912,6 @@ def read_home_equity(
             "quarter before"
         )
     cost = values["COST"].to_numpy(dtype=float)
-    unit = rows["NEWID"].to_numpy()
 
     def by_unit(uccs, sign: float, half: np.ndarray) -> np.ndarray:
         use = np.isin(ucc, uccs) & half
@@ -915,7 +927,13 @@ def read_home_equity(
         ):
             if column not in fmli:
                 raise ValueError(f"{member} lacks {column}")
-            summary = _number(fmli, column).to_numpy(dtype=float)
+            summary = _summary_amount(fmli, column, member).to_numpy(
+                dtype=float
+            )
+            if not np.isfinite(summary).all():
+                raise ValueError(
+                    f"{member}: {column} must contain numeric values or blanks"
+                )
             gap = np.abs(by_unit(uccs, sign, half) - summary)
             if gap.max(initial=0.0) > tolerance:
                 raise ValueError(

@@ -1537,3 +1537,29 @@ def test_comparison_checks_reject_nan():
     assert largest_difference(same, same, "same", 1e-12) == 0.0
     with pytest.raises(RuntimeError, match="nan"):
         largest_difference(dict(same, renter=float("nan")), same, "nan", 1e-12)
+
+
+def test_home_equity_rejects_rounded_unit(tmp_path):
+    fmli, mtbi = _mortgage_fixture()
+    mtbi["NEWID"] = mtbi["NEWID"].astype(str)
+    mtbi.loc[0, "NEWID"] = "101.0000000000000001"
+    with pytest.raises(ValueError, match="NEWID"):
+        read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
+
+
+def test_home_equity_rejects_boolean_january(tmp_path):
+    fmli, mtbi = _mortgage_fixture()
+    unit = fmli.iloc[:1].assign(
+        ce_quarter=1, EMRTPNOP=0, EMRTPNOC=40, MRTINTCQ=0
+    )
+    record = mtbi.iloc[[1]].assign(REF_MO=True)
+    with pytest.raises(ValueError, match="reference dates"):
+        read_home_equity(_bundle_frames(tmp_path, unit, record))
+
+
+@pytest.mark.parametrize("token", ["bad", "NULL", "NA", "inf"])
+def test_home_equity_rejects_broken_summary(tmp_path, token):
+    fmli, mtbi = _mortgage_fixture()
+    fmli["MRTINTPQ"] = [token, "15", ""]
+    with pytest.raises(ValueError, match="MRTINTPQ must contain numeric"):
+        read_home_equity(_bundle_frames(tmp_path, fmli, mtbi))
