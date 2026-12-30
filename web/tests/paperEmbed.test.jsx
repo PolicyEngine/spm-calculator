@@ -98,20 +98,18 @@ const statesResult = (sentence) =>
 // The only numbers a descriptive sentence may give: the years and the count
 // of benefits the manuscript states, and the revision. Any other digit or
 // count word in a descriptive sentence is a figure the pairs don't check.
-const APPROVED_NUMBERS = [
-  PAPER_REVISION,
-  "2019 through 2025",
-  "2019\u20132025",
-  "BLS's 2021 definitions paper",
-  "the five in-kind benefits",
-];
+// Keep these approvals independent of edits to the expected sentence lists.
+const APPROVED_NUMERIC_SENTENCES = new Set([
+  "From public Consumer Expenditure (CE) Interview files, we rebuild the Supplemental Poverty Measure thresholds that the Bureau of Labor Statistics (BLS) published for 2019 through 2025.",
+  "We take clothing from the CE's apparel summary, which omits some items BLS's 2021 definitions paper counts as apparel.",
+  "Following BLS's methods page, we add home internet and impute the five in-kind benefits BLS adds to spending.",
+  `The manuscript below shows the paper at commit ${PAPER_REVISION}.`,
+  "How we rebuild the Bureau of Labor Statistics' 2019\u20132025 Supplemental Poverty Measure thresholds from public Consumer Expenditure microdata.",
+]);
 const NUMBER_WORDS =
-  /\d+|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen|hundred|thousand|once|twice)\b/gi;
+  /\d+|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|dozen|hundred|thousand|million|billion|trillion|twice|thrice)\b/gi;
 const unapprovedNumbers = (sentence) =>
-  APPROVED_NUMBERS.reduce(
-    (rest, approved) => rest.replaceAll(approved, ""),
-    sentence,
-  ).match(NUMBER_WORDS) ?? [];
+  APPROVED_NUMERIC_SENTENCES.has(sentence) ? [] : sentence.match(NUMBER_WORDS) ?? [];
 
 // The sentences of the given texts that neither table lists.
 const unlisted = (texts) =>
@@ -135,7 +133,7 @@ const paragraphsOf = (html) =>
 
 const manuscriptParagraphs = () => paragraphsOf(renderHtml());
 
-const NUMBER = /-?\d[\d,]*(?:\.\d+)?/g;
+const NUMBER = /-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)/g;
 const UNIT = /\b(?:percentage points?|percent|points?)\b|%/g;
 const DIRECTION =
   /\b(?:below|above|short|exceed\w*|trail\w*|rise|rises|rose|fall|falls|fell|higher|lower|more|less)\b/g;
@@ -235,18 +233,17 @@ describe("paper wrapper page", () => {
         "nowcast",
         "projection rules",
       ])
-        expect(text, stale).not.toContain(stale);
+        checkStale(text, stale);
   });
 
   it("gives the lead and each description exactly their listed sentences, in order", () => {
     render(<PaperPage />);
     const lead = screen.getByRole("heading", { level: 1 }).nextElementSibling;
-    expect(sentences(lead.textContent)).toEqual(LEAD_SENTENCES);
+    checkLead(lead);
     expect(descriptions()).toHaveLength(3);
     for (const description of descriptions())
       expect(sentences(description)).toEqual(DESCRIPTION_SENTENCES);
-    for (const claim of SUPPORTED_CLAIMS.keys())
-      expect(statesResult(claim), claim).toBe(true);
+    checkClaims(SUPPORTED_CLAIMS);
     for (const sentence of DESCRIPTIVE_SENTENCES) {
       expect(statesResult(sentence), sentence).toBe(false);
       expect(unapprovedNumbers(sentence), sentence).toEqual([]);
@@ -457,10 +454,7 @@ describe("paper wrapper page", () => {
     expect(metadata.openGraph.type).toBe("article");
     expect(metadata.openGraph.url).toBe(canonical);
     expect(metadata.openGraph.siteName).toBe("PolicyEngine");
-    for (const description of [
-      metadata.description,
-      metadata.openGraph.description,
-    ]) {
+    for (const description of descriptions().map(normalize)) {
       expect(description).toContain("2.14 percent");
       expect(description).toContain("1.44 percent");
       expect(description).toContain("0.80 percent");
@@ -533,5 +527,72 @@ describe("the app's own references to the paper", () => {
       expect(readFileSync(file, "utf8"), file).not.toContain(
         EXTERNAL_DEPLOYMENT,
       );
+  });
+});
+
+const checkLead = (lead) => {
+  expect(lead).toBeVisible();
+  for (const element of lead.querySelectorAll("*"))
+    if (element.textContent.trim()) expect(element).toBeVisible();
+  expect(sentences(lead.textContent)).toEqual(LEAD_SENTENCES);
+};
+
+const checkClaims = (claims) => {
+  const listed = new Set([...LEAD_SENTENCES, ...DESCRIPTION_SENTENCES]);
+  for (const claim of claims.keys()) {
+    expect(listed.has(claim), claim).toBe(true);
+    expect(statesResult(claim), claim).toBe(true);
+  }
+};
+
+const checkStale = (text, stale) =>
+  expect(normalize(text), stale).not.toContain(stale);
+
+describe("paper regression cases", () => {
+  it("rejects a hidden start of the range", () => {
+    const [before, after] = LEAD_SENTENCES.join(" ").split("4.17 to ");
+    const { container } = render(
+      <p>
+        {before}
+        <span hidden>4.17 to </span>
+        {after}
+      </p>,
+    );
+    expect(sentences(container.firstChild.textContent)).toEqual(LEAD_SENTENCES);
+    expect(() => checkLead(container.firstChild)).toThrow();
+  });
+
+  it("rejects a supported claim absent from both sentence lists", () => {
+    const extra = "Thresholds differ by 3 percent.";
+    expect(() => checkClaims(new Map(SUPPORTED_CLAIMS).set(extra, extra))).toThrow();
+  });
+
+  it("rejects stale metadata separated by a nonbreaking space", () => {
+    expect(() => checkStale("Within 2.29\u00a0percent", "2.29 percent")).toThrow();
+  });
+
+  it("versions every PDF link inside the manuscript", () => {
+    const doc = new DOMParser().parseFromString(renderHtml(), "text/html");
+    const links = Array.from(doc.querySelectorAll("a[href]"))
+      .map((link) => link.getAttribute("href"))
+      .filter((href) => /(?:^|\/)index\.pdf(?:[?#]|$)/.test(href));
+    expect(links.length).toBeGreaterThan(0);
+    for (const href of links) expect(href).toBe(`index.pdf?v=${PAPER_VERSION}`);
+  });
+
+  it("distinguishes cents from whole dollars in the renter exclusion", () => {
+    const source =
+      "We leave unassisted renters who pay under $50 a month, and assisted renters who report no rent, out of the fit.";
+    expect(
+      pairProblems(source.replace("$50", "$.50"), source, manuscriptParagraphs()),
+    ).toEqual(["the numbers differ"]);
+  });
+
+  it.each([
+    ["Thresholds differ by thirty percent.", ["thirty"]],
+    ["Thresholds differ by 2019–2025 dollars.", ["2019", "2025"]],
+    ["Once the study ends, we report results.", []],
+  ])("checks descriptive numbers in %s", (sentence, expected) => {
+    expect(unapprovedNumbers(sentence)).toEqual(expected);
   });
 });

@@ -1,10 +1,10 @@
 // Single source of truth for the embedded manuscript snapshot.
 //
 // `web/public/paper/web/` holds a Quarto render of
-// PolicyEngine/spm-threshold-paper at the revision below. Every link to that
-// render — and the iframe on /paper — carries the same `?v=` token, so a
-// browser or CDN cannot serve a stale manuscript behind a fresh wrapper.
-// Re-render, re-copy and bump both constants together.
+// PolicyEngine/spm-threshold-paper at the revision below. The wrapper links
+// and iframe use PAPER_VERSION to distinguish cached snapshots. When copying
+// a new render, bump both constants and set Quarto's relative PDF link in
+// index.html to index.pdf?v=<PAPER_VERSION>. paperEmbed tests the copied link.
 
 export const PAPER_REVISION = "72ec9e9";
 export const PAPER_REVISION_DATE = "2026-12-17";
