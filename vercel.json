@@ -3,6 +3,40 @@
   "buildCommand": "cd web && bun install --frozen-lockfile && NEXT_PUBLIC_BASE_PATH=/us/spm-calculator bun run build",
   "outputDirectory": "web/out",
   "installCommand": "cd web && bun install --frozen-lockfile",
+  "redirects": [
+    {
+      "source": "/",
+      "has": [
+        { "type": "header", "key": "x-forwarded-host", "value": "spm-calculator\\.vercel\\.app" }
+      ],
+      "destination": "https://www.policyengine.org/us/spm-calculator",
+      "permanent": true
+    },
+    {
+      "source": "/us/spm-calculator/:path(.*)",
+      "has": [
+        { "type": "header", "key": "x-forwarded-host", "value": "spm-calculator\\.vercel\\.app" }
+      ],
+      "destination": "https://www.policyengine.org/us/spm-calculator/:path",
+      "permanent": true
+    },
+    {
+      "source": "/us/spm-calculator",
+      "has": [
+        { "type": "header", "key": "x-forwarded-host", "value": "spm-calculator\\.vercel\\.app" }
+      ],
+      "destination": "https://www.policyengine.org/us/spm-calculator",
+      "permanent": true
+    },
+    {
+      "source": "/:path(.*)",
+      "has": [
+        { "type": "header", "key": "x-forwarded-host", "value": "spm-calculator\\.vercel\\.app" }
+      ],
+      "destination": "https://www.policyengine.org/us/spm-calculator/:path",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/us/spm-calculator",

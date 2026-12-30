@@ -10,7 +10,7 @@ Playwright is pinned to `@playwright/test` 1.63.0, verified against the [npm reg
 
 Manually run the workflow on the reviewed calculator revision, supplying:
 
-- `urls`: a JSON array of full public surface URLs, such as `["https://spm-calculator.vercel.app/","https://policyengine.org/us/spm-calculator/"]`.
+- `urls`: a JSON array of full public surface URLs, such as `["https://www.policyengine.org/us/spm-calculator/"]`.
 - `content_sha256`: the reviewed canonical forecast content hash.
 - `package_version`: the expected published package version.
 - `package_status`: `published` for final acceptance; `local_preview` only when explicitly checking a development preview.
