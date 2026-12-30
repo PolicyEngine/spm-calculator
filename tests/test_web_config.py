@@ -485,3 +485,64 @@ def test_export_check_requires_an_intact_pinned_download(
         exporter.export()
     assert audit.read_bytes() == b"corrupt"
     assert output.read_bytes() == encode_config(config)
+
+
+def test_vercel_rewrites():
+    config = json.loads((REPO / "vercel.json").read_text())
+    assert config["rewrites"] == [
+        {"source": "/us/spm-calculator", "destination": "/"},
+        {"source": "/us/spm-calculator/", "destination": "/"},
+        {"source": "/us/spm-calculator/:path*", "destination": "/:path*"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("request_path", "suffix"),
+    [
+        ("/", ""),
+        ("/paper/", "/paper/"),
+        ("/us/spm-calculator", ""),
+        ("/us/spm-calculator/", "/"),
+        ("/us/spm-calculator/paper/", "/paper/"),
+        (
+            "/us/spm-calculator/paper/web/index.pdf?v=a&x=1",
+            "/paper/web/index.pdf?v=a&x=1",
+        ),
+        ("/paper/web/index.html?v=b", "/paper/web/index.html?v=b"),
+        ("/us/spm-calculator-old/", "/us/spm-calculator-old/"),
+    ],
+)
+def test_direct_host_redirect(request_path, suffix):
+    import re
+    from urllib.parse import urlsplit
+
+    rules = json.loads((REPO / "vercel.json").read_text()).get("redirects", [])
+
+    def redirect(host, path):
+        # Vercel uses the first matching rule and forwards the query string.
+        url = urlsplit(path)
+        for rule in rules:
+            (condition,) = rule["has"]
+            assert condition["type"] == "header"
+            assert condition["key"] == "x-forwarded-host"
+            if not re.fullmatch(condition["value"], host):
+                continue
+            pattern = rule["source"].replace(":path(.*)", "(?P<path>.*)")
+            match = re.fullmatch(pattern, url.path)
+            if match:
+                target = rule["destination"].replace(
+                    ":path", match.groupdict().get("path", "")
+                )
+                if url.query:
+                    target += "?" + url.query
+                return (308 if rule["permanent"] else 307, target)
+        return None
+
+    expected = "https://www.policyengine.org/us/spm-calculator" + suffix
+    assert redirect("spm-calculator.vercel.app", request_path) == (
+        308,
+        expected,
+    )
+    for host in ("www.policyengine.org", "spm-calculator-preview.vercel.app"):
+        assert redirect(host, request_path) is None
+        assert redirect(host, expected) is None
